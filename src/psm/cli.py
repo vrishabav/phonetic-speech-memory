@@ -2,15 +2,11 @@
 
     python -m psm.cli seed --from evals/data/persona_seed.json
     python -m psm.cli inspect
-    python -m psm.cli dictate "The Sarvam Kiwi service is down." --app com.tinyspeck.slackmacgap
+    python -m psm.cli dictate "My aura translated the Hindi line incorrectly." --app com.tinyspeck.slackmacgap
     python -m psm.cli teach "Aadith Kulkarni" --before "Adith Kulkarni"
     python -m psm.cli eval --policies suppression,exact_variant --label my-ablation
     python -m psm.cli reset
 
-Between them, `teach`, `inspect`, `dictate` and `reset` cover everything the
-demonstration does except speaking into a microphone. The browser interface at
-`make serve` is a nicer surface for the same operations, not extra capability -
-there is nothing behind a button that is not also here and on the API.
 """
 
 from __future__ import annotations
@@ -228,12 +224,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
 
 
 def cmd_eval_generated(args: argparse.Namespace) -> int:
-    """Run the large derived tier and print the breakdown.
-
-    Separate from `eval` because it answers a different question: `eval` asks
-    whether the specified behaviours hold, this asks which *kinds* of input the
-    system gets wrong across ~1,800 mechanically-derived situations.
-    """
+    """Run the generated cases and report results by input family."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from evals.generated import main as run_generated
 
@@ -248,12 +239,7 @@ def cmd_eval_generated(args: argparse.Namespace) -> int:
 
 
 def cmd_explore(args: argparse.Namespace) -> int:
-    """Build the case explorer, running the evaluation first if it has not been run.
-
-    The results directory is an artefact, not a source file, so a reviewer who
-    clones the repo and types `make explore` should get a page rather than an
-    error about a missing file.
-    """
+    """Build the explorer, running the baseline first if needed."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from evals.explorer import main as build_explorer
 
@@ -301,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("reset", help="clear all memory state").set_defaults(func=cmd_reset)
 
     p_dictate = sub.add_parser("dictate", help="run one utterance and show the trace")
-    p_dictate.add_argument("formatted", help="the formatted text Kivi would insert")
+    p_dictate.add_argument("formatted", help="the formatted transcript")
     p_dictate.add_argument("--asr", help="raw ASR text, if it differs")
     p_dictate.add_argument("--app")
     p_dictate.add_argument("--persona")
@@ -321,10 +307,10 @@ def main(argv: list[str] | None = None) -> int:
 
     p_eval = sub.add_parser("eval", help="run the evaluation")
     p_eval.add_argument(
-        "--live", action="store_true", help="use a real model endpoint (needs credentials)"
+        "--live", action="store_true", help="probe the live formatter before scoring fixed inputs"
     )
     p_eval.add_argument(
-        "--replay", action="store_true", help="use recorded cassettes instead of a live model"
+        "--replay", action="store_true", help="probe the cassette formatter before scoring fixed inputs"
     )
     p_eval.add_argument("--out", default="evals/results")
     p_eval.add_argument("--label", default="")
@@ -334,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
     p_eval.set_defaults(func=cmd_eval)
 
     p_gen = sub.add_parser(
-        "eval-generated", help="run the ~1,800-case derived tier and report where it fails"
+        "eval-generated", help="run generated cases and report results by family"
     )
     p_gen.add_argument("--out", default="evals/results/generated")
     p_gen.add_argument("--policies")

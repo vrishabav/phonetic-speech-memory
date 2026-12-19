@@ -1,49 +1,4 @@
-"""The demonstration, as one self-contained page.
-
-No build step, no framework, no CDN. That is a reviewing decision rather than an
-aesthetic one: `make serve` has to work on a fresh clone with no network, and a
-reviewer should be able to read the whole client in one sitting and satisfy
-themselves that the interesting behaviour is in the engine rather than in the
-JavaScript.
-
-The page is shaped like the product this system sits inside rather than like the
-API it sits behind. A person using a dictation tool does not think in terms of
-"ASR output" and "formatted output"; they see text appear, and either it is
-right or they fix it. So the page leads with the text and one action, and keeps
-the machinery a click away:
-
-    dictate      the text as it would arrive, what memory did to it, and why
-    dictionary   the words this person expects to see spelled their way
-    memory       the same words as state: confidence, evidence, guards
-    evaluation   all 1,926 cases, because eight examples are an illustration
-
-**Correcting the whole text is the primary way to teach it.** The result is
-editable in place. Edit a word, and the correction is what gets recorded, not
-the sentence around it: the learner diffs the two versions and scores only the
-span that moved, so a paragraph with one name fixed in it teaches one name. The
-answer shows exactly which words were taken, which is the only way to see that
-the sentence was not stored.
-
-**Why there is one text box and not two.** The brief names three versions of a
-transcript and the API takes two of them, because the evaluation pins the
-formatted text so that memory can be measured on its own. But the memory system
-reads only the formatted text: the recogniser's raw output changes nothing about
-any decision offline, and asking for it up front made the first screen an
-exercise in imagining two stages of a pipeline. It is still there, under
-`raw recogniser text`, because it is a real input to the live formatting stage
-and because the brief asks that new ASR and formatted outputs can both be
-provided. It is simply no longer the price of a first look.
-
-There is deliberately no microphone here. An earlier version bundled a local
-recogniser so a reviewer could speak into the page, and it was the wrong trade:
-a small offline model's accuracy became the thing under evaluation instead of
-the memory system, and a bad transcript made a correct abstention look like a
-bug.
-
-Every failure is reported with the server's own words. An earlier version
-answered a perfectly clear `no such table: lexeme` with "API unreachable", which
-described this client's confusion rather than the server's problem.
-"""
+"""Self-contained HTML client served by the demo API at /."""
 
 from __future__ import annotations
 
@@ -55,8 +10,6 @@ PAGE = r"""<!doctype html>
 <title>phonetic-speech-memory</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='%237fc08d'/%3E%3C/svg%3E">
 <style>
-  /* Dark by default, because that is the room this kind of tool lives in.
-     Light is a full override rather than an afterthought. */
   :root{
     --bg:#0e1110; --panel:#161a18; --raised:#1d2320; --ink:#e7eae6; --dim:#9aa39c;
     --line:#252c28; --accent:#7fc08d; --accent-ink:#0e1110; --soft:#1a241d;
@@ -249,13 +202,11 @@ PAGE = r"""<!doctype html>
 <div class="tab" id="t-dictate">
 
   <section class="card">
-    <h2 class="display">the text, as it would <em>arrive</em></h2>
-    <p class="hint">This is what a person sees appear in the app they are typing
-      into. Memory reads this text and decides whether any word in it should be
-      spelled differently for this person, here. Most of the time it decides
-      nothing should change.</p>
+    <h2 class="display">try a <em>transcript</em></h2>
+    <p class="hint">Paste a transcript or choose an example. Select the app
+      where you would use it, then run it to see which words change and why.</p>
 
-    <label for="fmt">what Kivi wrote</label>
+    <label for="fmt">formatted text</label>
     <textarea id="fmt" class="big">Ask Adith Narayanan to review the pull request.</textarea>
 
     <div class="fields">
@@ -305,7 +256,7 @@ PAGE = r"""<!doctype html>
     <div id="r-counter"></div>
 
     <div class="fix">
-      <label for="fix">not right? edit it here. Kivi keeps only what you change.</label>
+      <label for="fix">not right? edit it here.</label>
       <textarea id="fix"></textarea>
       <div class="row top">
         <button id="b-fix">save my correction</button>
@@ -334,7 +285,7 @@ PAGE = r"""<!doctype html>
 <div class="tab" id="t-dictionary" hidden>
 
   <section class="card">
-    <h2 class="display">words Kivi never <em>misspells</em></h2>
+    <h2 class="display">your preferred <em>spellings</em></h2>
     <p class="hint">Two ways in. Tell it a spelling, or tell it a rule in your own
       words. A spelling you give it yourself counts immediately: you are the
       authority on your colleague's name, and making you say it twice would be
@@ -344,7 +295,7 @@ PAGE = r"""<!doctype html>
     <div class="fields" style="margin-top:0">
       <div><label for="d-heard">you say</label>
         <input id="d-heard" placeholder="shreya bhattacharya"></div>
-      <div><label for="d-write">Kivi writes</label>
+      <div><label for="d-write">preferred spelling</label>
         <input id="d-write" placeholder="Shreyaa Bhattacharya"></div>
     </div>
     <div class="row top">
@@ -356,7 +307,7 @@ PAGE = r"""<!doctype html>
     <label for="d-rule">say it the way you would say it to a person</label>
     <input id="d-rule" placeholder="always write it Aadith with two a's">
     <div class="row top">
-      <button class="ghost" id="b-rule">tell Kivi</button>
+      <button class="ghost" id="b-rule">save rule</button>
       <span class="flash" id="rflash"></span>
     </div>
     <p class="hint" style="margin:12px 0 0">A rule is kept in your words rather
@@ -412,13 +363,10 @@ PAGE = r"""<!doctype html>
 <!-- ============================ evaluation ============================ -->
 <div class="tab" id="t-evaluation" hidden>
   <section class="card">
-    <h2 class="display">eight examples are an illustration. <em>1,926 cases</em> are the argument.</h2>
-    <p class="hint">Every case with the decision it got, the reason code it
-      asserted, and the memory that produced it: 69 hand-written specification
-      cases written before the engine existed, 15 learning cases, and 1,842
-      derived cases filterable by family, script and confusion rule.
-      <span class="muted">Set the filter to <b>failing only</b>. There are three,
-      and they are all the same shape.</span></p>
+    <h2 class="display">explore the <em>results</em></h2>
+    <p class="hint">Inspect the decision trace for each hand-written case.
+      In the derived tab, filter generated cases by family, script or confusion
+      rule. Select <b>failing only</b> to see the missed corrections.</p>
     <div class="row">
       <button id="ex-load">open the case explorer here</button>
       <a class="chip" href="/explorer" target="_blank" rel="noopener">new tab</a>
@@ -570,7 +518,7 @@ function renderResult(d){
      collapse a three-valued decision into "changed or not". One correction
      earns a proposal; confirming it is what makes the term act on its own. */
   $('r-proposed').innerHTML = proposed.length ? '<div class="learned">'
-    + '<b>Memory has something to say here, and is not confident enough to do it.</b>'
+    + '<b>Suggested corrections</b>'
     + proposed.map(r => '<div class="row" style="margin-top:8px">'
         + '<span class="pair mono"><s>' + esc(r.span.text) + '</s>'
         + '<span class="arrow">&rarr;</span>' + esc(r.replacement || r.canonical) + '</span>'
@@ -588,12 +536,7 @@ function renderResult(d){
   renderCounterfactual(d);
 }
 
-/* ---- the counterfactual ----
-   Every restraint in this system is a named, removable policy, so "why did it
-   leave that alone?" has a second half that a demo can normally never show:
-   what it would have done otherwise. The offer is built from the policies that
-   actually vetoed on THIS call, so it is never a generic switch - it names the
-   component that made this decision and offers to take it away. */
+/* Offer a rerun for each policy that vetoed a change. */
 function renderCounterfactual(d){
   const vetoed = [];
   for(const r of d.resolutions){
@@ -636,8 +579,8 @@ $('r-counter').addEventListener('click', async ev => {
       + diff(last.output_text, cf.output_text) + '</div>'
       + '<div class="small muted" style="margin-top:6px">That is the corruption this '
       + 'policy exists to prevent, on this sentence, measured rather than asserted. '
-      + 'Across the whole suite, removing the guards takes the false-intervention '
-      + 'rate from 0% to 21.9%.</div>'
+      + 'In the 32 hand-written no-edit cases, removing common_word_guard takes '
+      + 'the false-intervention rate from 0% to 21.9%.</div>'
     : '<div class="small muted" style="margin-top:8px">Removing <span class="mono">'
       + esc(policy) + '</span> changes nothing here: another policy independently '
       + 'reaches the same answer. Redundancy between policies is real and worth '
@@ -705,8 +648,6 @@ async function saveCorrection(){
 
   renderLearned(d, 'learned');
   if(d.observation.accepted !== false){
-    /* Run the same input again so the effect is visible in one motion: this is
-       the whole product claim, and describing it is weaker than showing it. */
     const learned = d;
     await runDictation();
     renderLearned(learned, 'learned');
@@ -727,10 +668,7 @@ async function undoChange(){
   if(!applied.length){ return; }
   say('fixflash','');
   try{
-    /* A revert is negative evidence about a specific term: what we wrote, and
-       what the user put back in its place. Two of them in one app create a
-       suppression guard rather than deleting the term, because the term is
-       still real; it is this context the user does not want it in. */
+    /* Record a separate revert for each applied term. */
     for(const r of applied){
       await post('/observations', {
         before: r.replacement, after: r.span.text, source: 'revert',
@@ -739,7 +677,7 @@ async function undoChange(){
     }
   }catch(err){ say('fixflash', err.message, true); return; }
   await runDictation();
-  say('fixflash','recorded as a revert. Two in one app and the term is suppressed there.');
+  say('fixflash','Revert recorded. Two reverts in one app suppress the term across apps.');
   loadDictionary().catch(() => {});
 }
 
@@ -784,12 +722,12 @@ const EXAMPLES = [
   {t:'a homophone only memory can settle', asr:'ask adith narayanan to review the pull request',
    fmt:'Ask Adith Narayanan to review the pull request.', app:'com.tinyspeck.slackmacgap',
    note:'a colleague who spells it their own way'},
-  {t:'a product heard as a common word', asr:'the sarvam kiwi service is dropping requests',
-   fmt:'The Sarvam Kiwi service is dropping requests.', app:'com.tinyspeck.slackmacgap',
-   note:'context says product, so it acts'},
-  {t:'the same word, ordinary sense - must NOT change', asr:'i ate a kiwi for breakfast',
-   fmt:'I ate a kiwi for breakfast.', app:'com.microsoft.Outlook',
-   note:'the fruit. A replace table corrupts this'},
+  {t:'a name heard as two words', asr:'my aura translated the hindi line incorrectly',
+   fmt:'My aura translated the Hindi line incorrectly.', app:'com.tinyspeck.slackmacgap',
+   note:'“translated” and “Hindi” point to Mayura'},
+  {t:'the same phrase, ordinary sense - must NOT change', asr:'my aura reading was completely off that day',
+   fmt:'My aura reading was completely off that day.', app:'com.microsoft.Outlook',
+   note:'“reading” tells memory to leave “my aura” alone'},
   {t:'a Slack handle, in Slack', asr:'i posted the trace in hash eng asr',
    fmt:'I posted the trace in hash eng asr.', app:'com.tinyspeck.slackmacgap',
    note:'a channel, where the channel exists'},
@@ -806,7 +744,7 @@ const EXAMPLES = [
    asr:'i went through the whole document last night and the only thing i would change is the ordering of the last two sections',
    fmt:'I went through the whole document last night, and the only thing I would change is the ordering of the last two sections.',
    app:'com.microsoft.Outlook',
-   note:'ordinary prose. About 71% of real traffic exits here'},
+   note:'ordinary prose. About 71% of the prose test sentences exit here'},
 ];
 
 $('ex').innerHTML = EXAMPLES.map((e,i) =>

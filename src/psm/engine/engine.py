@@ -1,26 +1,8 @@
-"""The facade. Everything above is wired together here and nowhere else.
+"""Coordinate learning, retrieval and spelling decisions.
 
-    engine = Engine.build(settings)
-    result = engine.handle(utterance)
-
-The pipeline, in order, with the cost of each stage:
-
-    0  gate        index probe over n-grams. Nothing matches -> return the
-                   input unchanged. ~1ms, 0 tokens. This is the majority of
-                   real traffic and it must cost nothing.
-    1  retrieve    exact-form lookup, then phonetic blocking. <5ms.
-    2  adjudicate  the policy stack, per candidate. Deterministic.
-    3  apply       splice the accepted replacements into the formatted text.
-    4  record      one Adjudication, always - including for the calls where
-                   nothing happened, because an abstention with a reason is a
-                   decision and needs to be as inspectable as a change.
-
-The model is not in that list, and that is the point: every stage above is
-arithmetic, so the whole path is deterministic, reproducible and free. A
-language model is used by the *formatting* stage above this one (see
-`adapters/formatter/`), and a port exists for an LLM adjudicator over genuinely
-ambiguous candidates - but no committed result uses either, and the evaluation
-records zero model calls.
+Engine.handle evaluates formatted text and returns an adjudication, including
+when no candidate matches. Engine.dictate runs the configured formatter first.
+Engine.observe records evidence, updates memory and rebuilds the index.
 """
 
 from __future__ import annotations
@@ -129,16 +111,7 @@ class Engine:
         record: bool = True,
         policies: Sequence[str] | None = None,
     ) -> Adjudication:
-        """Run one utterance. `policies` overrides the stack for this call only.
-
-        The override exists so the same question the ablation table answers over
-        a whole suite can be asked about one sentence: *what would this system
-        have done without the guards?* It changes nothing about how a decision
-        is made - it builds the same `Adjudicator` over a different policy list,
-        which is exactly what `--policies` does on the command line. Nothing in
-        the default path passes it, and a run that passes it is not recorded,
-        because a counterfactual is not something the system did.
-        """
+        """Override policies for one call. Use record=False for a trial run."""
         started = time.perf_counter()
 
         if not self.index.probe(utterance.formatted_text):

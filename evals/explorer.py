@@ -1,17 +1,7 @@
-"""Build the case explorer: one self-contained page showing every case.
+"""Build the offline case explorer with `make explore`.
 
-The brief asks that a reviewer be able to *understand why the system did or did
-not intervene*, and that failures be inspectable. A pass rate does not do that.
-This does: every case, its inputs, what was expected, what happened, the memory
-state at the moment it decided, and every policy's opinion with the sentence it
-gave.
-
-Output is a single HTML file with no external dependencies - no CDN, no fonts,
-no network. It opens from the filesystem, works offline, and is small enough to
-commit.
-
-    python -m psm.cli explore            # build and report the path
-    make explore                         # same
+Show the full decision trace for hand-written application cases and a
+filterable table for generated cases. Learning results stay in learning.jsonl.
 """
 
 from __future__ import annotations

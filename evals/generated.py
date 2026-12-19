@@ -1,25 +1,7 @@
-"""Run the generated tier, and report where it fails rather than whether.
+"""Score generated cases by family, persona, script and confusion rule.
 
-The hand-written tier answers "does the system do the right thing in the
-situations we specified?" - 68 cases, each argued for. This tier answers a
-different question: "across seventeen hundred mechanically-derived situations,
-*which kinds* does it get wrong?" A single pass rate over this many cases would
-be the least useful number in the repository, so the runner reports:
-
-  * per family - is the failure in retrieval, in generalisation, or in a guard?
-  * per confusion rule - which phonological confusions the encoder survives
-  * per script - whether the nine Indic blocks really do behave alike
-  * per persona - whether behaviour degrades as memory grows from 24 to 367
-
-and it separates the two error costs throughout, because they are not
-comparable: a missed correction is an annoyance, a corrupted one is
-unshippable.
-
-One structural difference from `harness.py`: cases are grouped by persona and
-one engine is built per group. Building 1,772 engines takes about a minute and
-buys nothing, since a case that pins no memory override cannot affect the next.
-Cases that *do* override memory get their own engine, so isolation is preserved
-exactly where it matters.
+Each persona shares one engine across its cases. Calls use record=False
+and do not update memory.
 """
 
 from __future__ import annotations
@@ -170,8 +152,7 @@ def run(cases: list[dict], settings: Settings) -> list[GenResult]:
 
 
 def _trace(adjudication) -> list:
-    """A compact trace. The full policy tables are recorded for the hand-written
-    tier; storing them for 1,772 cases would produce a file nobody opens."""
+    """Keep candidate decisions and vetoes without full policy tables."""
     return [
         {
             "verdict": str(r.verdict),

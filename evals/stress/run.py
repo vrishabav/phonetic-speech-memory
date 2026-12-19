@@ -1,21 +1,5 @@
-"""Stress tests: the experiments designed to make this system fail.
-
-The 59-case suite in `evals/data/` measures whether the system does the right
-thing on cases someone thought of. That is necessary and not sufficient. These
-six experiments ask harder questions:
-
-  S1  Does it work on a persona it was NOT tuned against?
-  S2  How often does it corrupt ordinary English, at realistic memory sizes?
-  S3  Are the thresholds a plateau or a knife-edge?
-  S4  Does it survive messy, unpunctuated, disfluent ASR text?
-  S5  How does latency scale with memory size?
-  S6  Can it fix forms it has NEVER seen - i.e. is phonetic retrieval real?
-
-S6 is the one that decides whether a language model is needed. If phonetic
-retrieval handles unseen mishearings, the deterministic engine is the product.
-If it does not, the gap is exactly the LLM's job.
-
-Run:  python evals/stress/run.py
+"""Run six offline checks on alternate personas, neutral prose, thresholds,
+messy input, processing time and synthetic mishearings. Use `make stress`.
 """
 
 from __future__ import annotations
@@ -59,13 +43,7 @@ def rule(title: str) -> None:
 
 
 def s1_unseen_persona() -> dict:
-    """Run the 59 committed cases' *structure* against personas the thresholds
-    were never tuned on - specifically, personas with no hand-written guards.
-
-    We cannot reuse the case texts (they name the seed persona's terms), so this
-    measures the property that transfers: on sentences that contain a known
-    wrong-form, does it fire; on ordinary English, does it stay silent.
-    """
+    """Measure recall on known variants and unwanted edits on neutral prose."""
     rule("S1  Generalisation: personas the thresholds were never tuned on")
     neutral = (HERE / "neutral_corpus.txt").read_text(encoding="utf-8").splitlines()[:1500]
     out = {}
@@ -244,7 +222,7 @@ def s4_messy_input() -> dict:
 
 
 def s5_scale() -> dict:
-    """Latency and index-build cost as memory grows."""
+    """Time index builds, neutral prose and one fixed probe (no hit check)."""
     rule("S5  Scale: latency vs memory size")
     corpus = (HERE / "neutral_corpus.txt").read_text(encoding="utf-8").splitlines()[:400]
     hit = "Ask Adith Narayanan to review the pull request."
@@ -288,24 +266,9 @@ def s5_scale() -> dict:
 
 
 def s6_unseen_mishearings() -> dict:
-    """THE decisive experiment.
+    """Check for the case-sensitive target spelling anywhere in the output.
 
-    Every case here is a mishearing the system has never seen, of a term it
-    knows, produced by a documented Indic confusion rule. The variant table
-    cannot help. Only phonetics can.
-
-    Three outcomes are counted separately, because they have very different
-    costs:
-      fixed       - the canonical form appears in the output
-      missed      - left unchanged (annoying, harmless)
-      wrong       - changed to something that is not the canonical form
-
-    `wrong` is deliberately strict: it catches a real substitution, but it also
-    catches a half-correction (one token of a name fixed, the other left) and a
-    correct replacement that sentence-initial capitalisation then changed. Both
-    of the current two are of that second kind, and both are still counted here
-    rather than excused, because the alternative is a check that reports success
-    for output the user would have to edit.
+    If the target is absent, distinguish unchanged text from incorrect edits.
     """
     rule("S6  Held-out mishearings: can it fix forms it has never seen?")
     cases = [json.loads(line) for line in

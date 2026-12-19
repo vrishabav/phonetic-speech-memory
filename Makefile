@@ -1,11 +1,6 @@
 SHELL := /bin/bash
 
-# Every command in RUN.md is one of these targets, so the documented path and
-# the tested path cannot drift apart.
-
-# Pick an interpreter. Prefer an explicit PY=..., then the newest known-good
-# version present, then whatever `python3` is. Reported on every install so a
-# failure is traceable to the interpreter that caused it.
+# Override the interpreter with make install PY=/path/to/python.
 PY ?= $(shell for v in python3.13 python3.12 python3.11 python3.14 python3; do \
 	command -v $$v >/dev/null 2>&1 && { $$v -c 'import sys;raise SystemExit(0 if sys.version_info>=(3,11) else 1)' 2>/dev/null && echo $$v && break; }; \
 	done)
@@ -13,7 +8,6 @@ PY ?= $(shell for v in python3.13 python3.12 python3.11 python3.14 python3; do \
 VENV := .venv
 BIN := $(VENV)/bin
 
-# The demo's port. Overridable so a busy 8000 needs no edit: PORT=8001 make serve
 PORT ?= 8000
 
 .DEFAULT_GOAL := help
@@ -34,7 +28,7 @@ install: $(BIN)/python ## Create the venv and install dependencies
 	$(BIN)/pip install --quiet -e .
 	@$(BIN)/python -c "import sys;print('installed on Python %d.%d.%d'%sys.version_info[:3])"
 
-check-wheels: ## Prove every dependency has a wheel on Python 3.11-3.14
+check-wheels: ## Check runtime wheel availability for Python 3.11-3.14
 	@for v in 311 312 313 314; do \
 		printf "cp%s ... " $$v; \
 		$(BIN)/pip download -q -d /tmp/psm-wheelcheck-$$v -r requirements.txt \
@@ -63,13 +57,13 @@ test: ## Run the test suite (includes fixture integrity)
 lint: ## Lint every directory that holds source, including the evaluation
 	$(BIN)/ruff check src tests evals
 
-eval: ## Run the full evaluation offline (no API key required)
+eval: ## Run the application and learning cases offline
 	$(BIN)/python -m psm.cli eval --out evals/results --label baseline
 
-eval-live: ## Run the evaluation against the live model (requires SARVAM_API_KEY)
+eval-live: ## Probe the live formatter, then score the same fixed inputs as eval
 	$(BIN)/python -m psm.cli eval --live --out evals/results --label live
 
-eval-generated: ## Run the ~1,800-case derived tier; reports where it fails, not whether
+eval-generated: ## Run generated cases and report results by family, persona, script and rule
 	$(BIN)/python -m psm.cli eval-generated
 
 generate: ## Rebuild the generated tier from committed inputs (deterministic)

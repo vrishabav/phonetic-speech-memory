@@ -1,36 +1,9 @@
-"""The runnable demonstration.
+"""Single-user dictation demo and memory API.
 
-The brief asks that a reviewer be able to do six things. Each maps to exactly
-one endpoint, and the UI at `/` is a thin client over them:
-
-  1. provide observations                  POST /observations
-  2. inspect the resulting memory          GET  /memory
-  3. provide new ASR + formatted text      POST /dictate
-  4. see the memory-aware result           (same response)
-  5. understand why it did or did not act  (same response: `resolutions`)
-  6. reset and repeat                      POST /reset
-
-and one the brief does not ask for, because eight examples in a page are an
-illustration and the evaluation is the evidence:
-
-  -. see all 1,926 evaluation cases       GET  /explorer
-
-Recognition itself is not here, and that is a decision rather than an omission.
-The system's input is text a recogniser already produced; the recogniser is
-upstream, owned by the platform, and swapping in a small offline model so a
-reviewer could speak into the page made that model's accuracy the thing under
-evaluation instead of the memory system. Text in, text out, is also exactly the
-contract the evaluation harness measures, so what a reviewer sees in the browser
-and what the numbers describe are the same thing.
-
-There is no capability behind a button that is not also on the API and in the
-CLI. That is deliberate: a demo that can do things the API cannot is a demo of
-the demo.
-
-State lives in one process-wide Engine over the configured store. This is a
-single-user personal-memory system, so a single instance is the right model;
-the API is not the scaling story and pretending otherwise would add locking
-that nothing in the design needs.
+POST /dictate returns the corrected text and decision trace. Use
+POST /observations to teach a spelling, GET /memory to inspect stored
+terms and POST /reset to start over. GET /explorer serves the saved
+application and generated cases.
 """
 
 from __future__ import annotations
@@ -71,31 +44,12 @@ app = FastAPI(
 
 _engine: Engine | None = None
 
-#: Construction only. FastAPI serves sync endpoints from a threadpool, so the
-#: page's first two calls - `/health` and `/memory` - arrive genuinely at once,
-#: and without this both of them ran the migration and one of them lost. This is
-#: not a concurrency story about memory (there isn't one, by D-012); it is the
-#: ordinary requirement that initialisation happen once.
+# The page requests /health and /memory concurrently on first load.
 _building = threading.Lock()
 
 
 def engine() -> Engine:
-    """The one process-wide Engine, built and made usable on first request.
-
-    Two kinds of emptiness are healed here rather than reported, because both
-    of them used to produce the same useless demo: a page that renders, and
-    every button on it returning a 500.
-
-    *No schema.* `make serve` before `make seed` left an empty SQLite file, and
-    the first query died on `no such table: lexeme`. The migration still owns
-    the schema - this runs it, it does not duplicate it.
-
-    *No memory.* An empty system abstains from everything, which looks like
-    correctness and is actually silence.
-
-    Both are done under a lock, because the page's first two calls arrive
-    together and a migration run twice is a 503 on one of them.
-    """
+    """Initialise one engine, migrating and seeding an empty database on first use."""
     global _engine
     if _engine is not None:
         return _engine
@@ -226,19 +180,7 @@ def health() -> dict[str, Any]:
 
 @app.get("/explorer", response_class=HTMLResponse)
 def explorer():
-    """The case explorer, served from the demo rather than found on disk.
-
-    It is the same `evals/results/explorer.html` that `make explore` writes -
-    every specification case in full detail and every derived case filterable
-    by family, script, confusion rule and pass/fail. It is the strongest piece
-    of evidence in the repository and it was previously a file a reviewer had
-    to know to open, so the demo now links to it.
-
-    If it has not been built, build it here. The results directory is an
-    artefact, not a source file: a reviewer who clones and runs `make serve`
-    should get the page, not a 404 about a missing file. It takes a second or
-    two, once.
-    """
+    """Serve the saved case explorer, building it once if missing."""
     if not EXPLORER.exists():
         result = subprocess.run(
             [sys.executable, "-m", "psm.cli", "explore"],
@@ -283,11 +225,7 @@ def dictate(body: DictateBody) -> dict[str, Any]:
         )
     payload = adjudication_json(adjudication)
 
-    # The counterfactual. Same utterance, same memory, same moment, one part of
-    # the stack switched off - which is the ablation table's question asked
-    # about a single sentence instead of a whole suite. It answers the one thing
-    # a demo normally cannot: not "look, it did the right thing", but "here is
-    # what it would have done wrong, and here is the component that stopped it".
+    # Rerun without the selected policies and leave the audit log unchanged.
     if body.without_policies:
         unknown = [p for p in body.without_policies if p not in POLICY_REGISTRY]
         if unknown:

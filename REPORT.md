@@ -1,2088 +1,1671 @@
-# Phonetic speech memory - engineering report
+# Phonetic-speech-memory 
 
-A dictation system produces text that is phonetically right and
-orthographically wrong. `phonetic-speech-memory` is the stage that sits between
-such a system's formatter and the text it inserts, and decides - for this user,
-in this sentence, in this application - whether a word needs to be spelled
-differently. Most of the time it decides that nothing does.
+Given a history of corrections made by the user to transcripts, identify other
+words and phrases the user is likely to want substituted in future transcripts.
+It will consider other words around each candidate in the transcript, and the
+application currently in use, before deciding to make any substitutions.
 
-The examples throughout run against one persona: an engineer with colleagues,
-internal services and jargon of their own, working on a dictation product. The
-person and everyone around them are invented; the product and company names are
-the ones this was designed against, and are used only as the vocabulary a
-plausible user would have. The whole persona is one committed JSON file -
-readable in full, and replaceable with somebody else's.
+Start reading at [One sentence](#7-example-sentence-end-to-end),
+[Results](#17-results-and-effect-of-various-options) or [Limitations](#20-known-limitations).
+See [RUN.md](RUN.md) to set up. 
 
-This is the long-form version of the submission: the product argument, the
-mechanism, the evaluation and what it does and does not establish, the decisions
-that were reversed by evidence, and the places the system is still wrong.
-`README.md` is the short version; `RUN.md` is the procedure for running it.
-Every claim names the command that reproduces it, and where a number here
-disagrees with that command, the number here is wrong.
+--- 
 
----
+## Contents 
 
-## Contents
+**I. What's wrong with current dictation?** 
+1. [What does current dictation give you?](#1-what-does-current-dictation-give-you) 
+2. [Problem to solve](#2-problem-to-solve) 
+3. [Why not solve it at an earlier stage?](#3-why-not-solve-it-at-an-earlier-stage)
+4. [Dictionary](#4-dictionary) 
 
-**Part I - the problem**
-1. [What dictation software actually does](#1-what-dictation-software-actually-does)
-2. [The failure this project fixes](#2-the-failure-this-project-fixes)
-3. [Why it cannot be fixed further upstream](#3-why-it-cannot-be-fixed-further-upstream)
-4. [Why a dictionary is the wrong answer](#4-why-a-dictionary-is-the-wrong-answer)
+**II. Terminology** 
 
-**Part II - vocabulary**
+5. [Glossary](#5-glossary) 
 
-5. [Every term, defined](#5-every-term-defined)
+**III. How it works** 
 
-**Part III - the machine**
+6. [End-to-end process](#6-end-to-end-process) 
+7. [Example sentence end-to-end](#7-example-sentence-end-to-end) 
+8. [Key ideas](#8-key-ideas) 
+9. [Generating phonetic forms](#9-deriving-phonetic-equivalents)
+10. [Learning](#10-learning-new-terms)
 
-6. [The complete flowchart, input to output](#6-the-complete-flowchart-input-to-output)
-7. [One sentence, followed all the way through](#7-one-sentence-followed-all-the-way-through)
-8. [The four ideas the design rests on](#8-the-four-ideas-the-design-rests-on)
-9. [Phonetics from first principles](#9-phonetics-from-first-principles)
-10. [How it learns](#10-how-it-learns)
+**IV. Code** 
 
-**Part IV - the code**
+11. [Overview of files](#11-overview-of-files) 
+12. [Configurable behaviour](#12-overriding-default-implementations-and-other-configuration)
+13. [Demonstration application](#13-the-demo)
 
-11. [Every file, and what it does](#11-every-file-and-what-it-does)
-12. [Configuration and swapping parts](#12-configuration-and-swapping-parts)
-13. [The demonstration app](#13-the-demonstration-app)
+**V. Testing** 
 
-**Part V - the evidence**
+14. [Levels of testing](#14-the-various-sets-of-test-cases)
+15. [Stress tests](#15-stress-tests) 
+16. [Unit tests](#16-unit-tests) 
+17. [Results](#17-results-and-effect-of-various-options)
 
-14. [The evaluation: three tiers and what each proves](#14-the-evaluation-three-tiers-and-what-each-proves)
-15. [The stress suite](#15-the-stress-suite)
-16. [The tests](#16-the-tests)
-17. [Every number, and what it means](#17-every-number-and-what-it-means)
+**VI. Failures** 
 
-**Part VI - what went wrong**
+18. [Bugs](#18-bugs-identified)
+19. [Test case modifications](#19-amendments-made-to-test-cases)
+20. [Known limitations](#20-known-limitations) 
+21. [Log of decisions](#21-decisions-made)
+22. [Reproducing results](#22-obtaining-the-results)
 
-18. [Bugs found, and how each was found](#18-bugs-found-and-how-each-was-found)
-19. [Changes made to test cases, and why](#19-changes-made-to-test-cases-and-why)
-20. [What is not true yet](#20-what-is-not-true-yet)
-21. [Decision log](#21-decision-log)
-22. [Reproducing the numbers](#22-reproducing-the-numbers)
+--- 
 
----
+# I. What's wrong with current dictation? 
 
-# Part I - the problem
+## 1. What does current dictation give you? 
 
-## 1. What dictation software actually does
+There are broadly two stages: 
 
-You speak. Software types. Between those two things are **two separate stages**,
-and keeping them separate is the single most important idea for understanding
-this project.
+**1. Speech recognition.** Turn speech into a series of words. These may well 
+not correspond to correct English, and will typically lack any punctuation:
 
-**Stage one: the recogniser (ASR).** Sound in, words out - a transcript of
-sounds, not a piece of writing:
+ask adith narayanan to review the pull request before friday
 
-```
-    ask adith narayanan to review the pull request before friday
-```
+**2. Formatting.** Apply various models to turn this into well-formed prose:
 
-**Stage two: the formatter.** A language model that turns that transcript into
-something a person would send. It never hears the audio; it only sees the
-recogniser's words:
+Ask Adith Narayanan to review the pull request before Friday.
 
-```
-    Ask Adith Narayanan to review the pull request before Friday.
-```
+**This system takes the outputs of both of these stages as input**, and returns
+a (possibly modified) version of the formatted text. It will also return all 
+the reasoning used to determine which, if any, changes should be made. It does 
+not listen to any speech. 
 
-**This project is a third stage, after both.** It receives the raw recogniser
-output *and* the formatted text, and returns a corrected version of the
-formatted text together with the complete reasoning behind every change it made
-and every change it declined to make. It never touches audio.
+As well as allowing all input and output to be text (so no microphone required),
+this has the advantages: 
 
-That boundary buys three things:
+- the behaviour can be tested repeatedly, given suitable test cases
+- no requirement for a GPU, or large amounts of speech data
+- 71% of the 4,000 sentences in the prose test (§15, S2) went no further
+than the initial check
 
-- the system can be evaluated **deterministically**, because text in produces
-  text out with no microphone and no randomness;
-- it can be developed and tested with **no GPU and no audio data**;
-- it is **cheap**, because most utterances need nothing from it at all - 71% of
-  real prose never gets past the first stage of the pipeline.
+## 2. Problem to solve 
 
-## 2. The failure this project fixes
+Suppose the speaker dictated: 
 
-Here is what actually goes wrong. A person dictates:
+ask adith narayanan why my aura translated the hindi line incorrectly
 
-> "ask adith narayanan to review the kiwi rollout"
+There are 2 errors here, neither of which could be corrected by better
+recognition of what was actually spoken. 
 
-Two of those words are wrong, and no amount of better listening will fix either.
+- `Aadith` should have 2 'a's. The name may well be pronounced identically
+with or without the extra 'a', so there may be no information available from
+the speech signal. 
+- `my aura` should be `Mayura`. Again these may sound alike, but
+`my aura` is also a valid English phrase.
 
-**The colleague's name is spelled `Aadith`, with two a's.** The recogniser heard
-the sound correctly. "Adith" and "Aadith" are pronounced identically. There is
-no acoustic information that distinguishes them - the distinction lives entirely
-in how one particular person spells one particular name.
+In each case, more information is required about the speaker and their
+acquaintances and interests. 
 
-**The product is called `Kivi`, not `kiwi`.** Here the failure is worse, because
-"kiwi" is a perfectly good English word. The recogniser heard a real word,
-produced a real word, and was wrong - because this speaker works on a product
-whose name happens to sound like a fruit.
+Hence we want to build up a 'memory' of words and phrases associated with this
+particular speaker, which can be used to correct such errors.
 
-Both errors share a shape: **being right requires knowing this specific person.**
-Not English, not the world - *this user's colleagues, this user's products, this
-user's habits.*
+## 3. Why not solve it at an earlier stage?
 
-That is what "memory" means here. It is not a chat history. It is a small,
-personal, evidence-backed store of the words that belong to one individual.
+It seems reasonable to try to incorporate information about, for example, the
+user's Contacts, when doing the initial recognition. However: 
+
+- there may be no acoustic information to distinguish `Aadith` from `Adith`.
+- biasing the recogniser towards recognising certain words and phrases can cause
+it to incorrectly recognise those words elsewhere. For example biasing towards 
+`Mayura` might cause the phrase `my aura` to be recognised as `Mayura`.
+- as above, the formatter has no knowledge of, say, Contacts, so couldn't
+correct `Adith` to `Aadith`. 
 
-## 3. Why it cannot be fixed further upstream
+So we need some further processing to selectively correct words and phrases,
+based on knowledge of this user. Most of the time we don't want to change
+anything. 
 
-A reasonable first reaction is: fix the recogniser, give it the user's contact
-list. That fails for three reasons, and they shape the whole design.
-
-**The information is not in the audio.** "Adith" and "Aadith" are the same
-sound. A perfect recogniser - one that made zero acoustic errors - would still
-have to guess. Adding a better model does not help, because the problem is not
-acoustic.
-
-**Biasing a recogniser toward a word list is dangerous.** You can push an ASR
-system to favour certain words (this is called contextual biasing or hotword
-boosting). But it applies to the whole utterance and it has no notion of sense:
-bias it toward "Kivi" and it will produce "Kivi" when the person means the
-fruit. You have traded a rare error for a frequent one.
-
-**The formatter cannot fix it either.** The formatter is a language model doing
-style. It has no idea who Aadith is. If you put the whole contact list in its
-prompt, you get the same over-correction problem plus a much larger bill.
-
-**So the fix has to be a separate stage that can be conservative.** Something
-that looks at the specific words in the specific sentence, decides whether there
-is *evidence* that this particular user means their particular term, and - most
-of the time - decides that there is not.
-
-## 4. Why a dictionary is the wrong answer
-
-The obvious implementation is a find-and-replace table: `kiwi → Kivi`,
-`adith → Aadith`. Every dictation product ships something like it. It is wrong,
-and understanding exactly why is understanding this project.
-
-Consider one user with `Kivi` in their dictionary, and four sentences:
-
-| They said | A dictionary does | The right answer |
-|---|---|---|
-| "the **Kiwi** service is dropping requests" | Kivi ✓ | Kivi ✓ |
-| "I ate a **kiwi** for breakfast" | Kivi ✗ | **kiwi** - leave it alone |
-| "she wrote, '**kiwi** approved it'" | Kivi ✗ | **kiwi** - those are her words |
-| "the **kiwi** export tariff" | Kivi ✗ | **kiwi** - nothing to do with the product |
-
-The dictionary gets one right out of four, and the three it gets wrong are
-worse than doing nothing at all. A system that silently corrupts one sentence in
-four forces the user to proofread **every** sentence - which is more work than
-fixing the occasional name by hand.
-
-This produces the central design commitment:
-
-> **Doing nothing is a first-class outcome, and most of the engineering is in
-> deciding when to do nothing.**
-
-Which is why the system has three possible answers rather than two, why every
-answer carries a reason, and why **998 of the 1,926 evaluation cases are cases
-where any intervention is a failure**.
-
----
-
-# Part II - vocabulary
-
-## 5. Every term, defined
-
-Used throughout the rest of this document and throughout the code, grouped by
-what they describe.
-
-### 5.1 The input
-
-**Utterance** - one dictation, as this system receives it. It carries:
-
-| Field | Meaning |
-|---|---|
-| `asr_text` | what the recogniser produced, raw |
-| `formatted_text` | what the formatter made of it |
-| `app` | which application is being dictated into, e.g. `com.tinyspeck.slackmacgap` |
-| `persona` | an optional named context ("work", "personal") |
-| `surrounding_text` | text visible on screen around the cursor, if the client can see it |
-
-Code: `src/psm/domain/models.py`, class `Utterance`.
-
-**Span** - a slice of text identified by character offsets, plus the text
-itself: `(start, end, text)`. Character offsets rather than word indices,
-because a replacement has to be spliced back into the original string with its
-original punctuation intact.
-
-**N-gram span** - every run of 1 to N consecutive words, as spans. "ask adith
-narayanan" yields `ask`, `adith`, `narayanan`, `ask adith`, `adith narayanan`,
-`ask adith narayanan`. This is how the system finds multi-word names without
-knowing in advance where they start.
-
-### 5.2 What is remembered
-
-**Lexeme** - one remembered term. Not "a word": a *thing the user has a name
-for*. `Aadith Narayanan` is one lexeme. `#eng-asr` is one lexeme. `theek hai`
-is one lexeme. Each has:
-
-| Field | Meaning |
-|---|---|
-| `canonical` | the correct form - what we would write |
-| `kind` | person, org, product, place, term, code_symbol, handle, phrase |
-| `variants` | forms that have stood in for it (see below) |
-| `guards` | conditions under which it must **not** be applied |
-| `bindings` | where it applies (see scope) |
-| `instruction` | a standing rule in the user's own words, if any |
-| `confidence` | how much we believe it (see below) |
-| `state` | proposed / active / dormant / suppressed / retired |
-| `prior` | evidence that predates the log (see §8.2) |
-
-Code: `src/psm/domain/models.py`, class `Lexeme`.
-
-**Variant** - a wrong form that has stood in for the canonical one. `adith
-narayanan` is a variant of `Aadith Narayanan`. Every variant has a
-**provenance**, and provenance is ranked, because where a form came from is
-evidence about how much to trust it:
-
-| Provenance | Meaning | Strength |
-|---|---|---|
-| `observed` | a recogniser actually produced this | strongest: it is grounded in something that happened |
-| `declared` | the user told us | strong, but never verified in the wild |
-| `generated` | we derived it phonetically ourselves | weakest - it is our guess and needs support |
-
-That ranking is load-bearing: a guard later in the system refuses to correct an
-ordinary English word unless the form was `observed`. "The recogniser has done
-this six times" is a fact; "this could sound similar" is not.
-
-**Guard** - a condition under which a lexeme must not be applied, even when it
-matches. Six kinds:
-
-| Guard | Fires when |
-|---|---|
-| `common_word` | the surface form is also an ordinary English word |
-| `lexical_context` | certain tokens appear nearby |
-| `semantic_context` | a model judges the sense wrong (not used in committed runs) |
-| `scope` | outside a binding |
-| `verbatim` | inside quotes or a code fence |
-| `user_suppression` | created automatically after repeated reverts |
-
-**Binding / scope** - the context a lexeme, or a piece of evidence about it,
-belongs to. Three levels: `global` (anywhere), `app` (one application),
-`persona` (one named context). A binding records **where evidence arrived**;
-what may be concluded from that depends on the term. `#eng-asr` names a channel
-that exists in Slack and nowhere else, so it must not travel; a person's name is
-spelled the same way in every window. §8.4 is that argument in full.
-
-**Tombstone** - a record that a lexeme was deleted or renamed. Deletion marks
-the entry rather than removing it, keeping the old surface forms, so that
-re-seeing a deleted term does not silently recreate what the user asked to
-forget and a renamed term's old spelling still resolves to the new one.
-
-### 5.3 What is learned from
-
-**Observation** - one immutable piece of evidence. This is the **only** input to
-memory; nothing else writes it. Fields:
-
-| Field | Meaning |
-|---|---|
-| `source` | where it came from (below) |
-| `before` / `after` | the two forms in play |
-| `polarity` | `supports` or `contradicts` |
-| `binding` | the scope it happened in |
-| `at` | when |
-| `accepted` | whether the learner judged it real evidence |
-
-Eight sources, each with a default weight, because a user typing a term into a
-dictionary is much stronger evidence than the term appearing on screen:
-
-| Source | Meaning | Weight |
-|---|---|---|
-| `declared` | the user added the term explicitly | 3.0 |
-| `instruction` | a spoken or typed rule about a term | 3.0 |
-| `revert` | the user undid one of our corrections | 2.0 (negative) |
-| `post_edit` | the user edited inserted text in place | 1.0 |
-| `import` | migrated from an external dictionary | 1.0 |
-| `dismissal` | the user declined a proposal | 1.0 (negative) |
-| `repetition` | the term recurred in the user's own writing | 0.5 |
-| `ambient` | the term was read from surrounding screen text | 0.25 |
-
-**Polarity** - whether an observation supports the term or contradicts it. A
-revert is a contradiction: the user saw our correction and undid it.
-
-### 5.4 Belief
-
-**Confidence** - how much the system believes a lexeme should be applied when it
-matches. Not a counter: a **Beta posterior**, described fully in §8.2. Two
-numbers:
-
-- `alpha` = 1 + the sum of decayed weights of supporting observations
-- `beta` = 1 + the sum of decayed weights of contradicting observations
-- **confidence** (the belief) = `alpha / (alpha + beta)`
-- **strength** (how much evidence backs it) = `alpha + beta - 2`
-
-They are different questions. A term seen once with no contradiction has
-confidence 0.67 and strength 1; a term seen eight times has confidence 0.90 and
-strength 8. Only the second should act on its own.
-
-**Decay** - evidence loses weight with age, exponentially, with a **90-day
-half-life**: evidence is worth half as much after three months. `decay =
-exp(-ln2 × age_days / 90)`.
-
-**State** - derived from confidence, strength and recency. Never stored
-independently; recomputed every time:
-
-| State | Meaning | Condition |
-|---|---|---|
-| `proposed` | known, not yet trusted enough to apply | below activation threshold |
-| `active` | applied when matched | confidence ≥ 0.60 **and** strength ≥ 1.5 |
-| `dormant` | decayed; applies only with contextual support | confidence < 0.35, or unused long enough that decay < 0.25 |
-| `suppressed` | a suppression guard is in force | two reverts in one scope |
-| `retired` | tombstoned | the user deleted it |
-
-### 5.5 Deciding
-
-**Candidate** - a possible match: *this span of text* might be *this lexeme*,
-found *this way*, with *this retrieval score*. Retrieval produces candidates;
-it does not decide anything.
-
-**Matched via** - how the candidate was found: `observed_variant`,
-`declared_variant`, `generated_variant`, `canonical`, or `phonetic`. Exact form
-matches score 1.00; phonetic matches score `1 − distance`.
-
-**Policy** - one independent rule that has an opinion about one candidate. There
-are eleven. Each returns:
-
-| Part | Meaning |
-|---|---|
-| `signal` | `SUPPORT`, `OPPOSE`, `VETO` or `NEUTRAL` |
-| `weight` | a signed number, ignored when the signal is VETO |
-| `reason` | a machine-readable code |
-| `rationale` | one sentence a human can read |
-
-A **VETO** blocks the candidate regardless of every other signal. No policy can
-see any other policy's answer - that independence is what makes an ablation a
-configuration change rather than a code change.
-
-**Verdict** - one of three:
-
-| Verdict | Meaning |
-|---|---|
-| `APPLY` | change the text |
-| `PROPOSE` | surface a suggestion, change nothing |
-| `ABSTAIN` | do nothing, and record why |
-
-**Reason code** - why a verdict was reached, from a closed vocabulary of 25
-values (`exact_observed_variant`, `common_word_guard`, `script_mismatch`, …).
-Every case in the evaluation asserts a reason code as well as an output, so a
-case cannot pass for the wrong cause.
-
-**Resolution** - the decision about one candidate: verdict, score, reason code,
-every policy's outcome, and the replacement if any.
-
-**Adjudication** - the complete record of one call: the utterance, the output
-text, every resolution, whether the gate opened, cost, and timestamp. Written
-for **every** utterance, including the ones where nothing happened.
-
-The next section is the same objects in the order the code produces them: an
-`Utterance` arrives, the index turns spans into `Candidate`s, the policy stack
-turns each candidate into a `Resolution`, and the whole call is written down as
-one `Adjudication`.
-
----
-
-# Part III - the machine
-
-## 6. The complete flowchart, input to output
-
-Section 5 defined the pieces; this is the order they actually run in, with the
-two paths kept apart because they are triggered by different things.
-
-**The application path** turns one utterance into one answer. It is a funnel:
-six stages, each more expensive than the one before it, and the first three can
-end the call outright. The rail down the right-hand side is that early exit, and
-it is the common case rather than the exception. Every stage that ends the call
-still reaches `[5] RECORD`, because an abstention with a reason is a decision and
-has to be as inspectable as a change.
-
-**The learning path** is separate, runs on a different trigger, and is the only
-thing that writes to memory. Nothing in the application path does.
-
-Two conventions in the diagram: everything above the double line is upstream and
-not part of this repository, and the bracketed numbers `[0]`..`[5]` and
-`[L1]`..`[L5]` are the stage names used everywhere else in this report and in
-the code.
-
-```
- ┌──────────┐
- │   USER   │  speaks: "ask adith narayanan to review the kiwi rollout"
- └────┬─────┘
-      │ audio
-      v
- ┌────────────────────────────────────────────────────────────────────┐
- │ ASR  -  speech recognition                           NOT THIS REPO │
- │ (Saaras in production; its output is where this system begins)     │
- └────┬───────────────────────────────────────────────────────────────┘
-      │ asr_text: "ask adith narayanan to review the kiwi rollout"
-      v
- ┌────────────────────────────────────────────────────────────────────┐
- │ FORMATTER  -  a port, so it can be frozen for evaluation           │
- │                                                                    │
- │ conditioned on memory: for every ACTIVE / PROPOSED / DORMANT term  │
- │ bound to this app, the prompt is given                             │
- │     - the canonical form, and the forms it has been heard as       │
- │     - any standing instruction, in the user's own words            │
- │                                                                    │
- │ the only stage that can execute an instruction such as             │
- │ "never write 'Sarvam AI' mid-sentence": that is a rule about       │
- │ how to write, which no substitution engine can carry out           │
- │                                                                    │
- │ adapters: passthrough (evaluation) | llm_formatter (live)          │
- └────┬───────────────────────────────────────────────────────────────┘
-      │ formatted_text: "Ask Adith Narayanan to review the Kiwi rollout."
-      │
-══════╪══════════ phonetic-speech-memory starts here ════════════════════
-      v
- ┌────────────────────────────────────────────────────────────────────┐
- │ [0] GATE             index.probe(formatted_text)                   │
- │                                                                    │
- │   build every 1..N word span; for each, two cheap questions:       │
- │     - is its normalised form an exact key in the index?            │
- │     - do any of its phonetic keys exist in the index?              │
- │                                                                    │
- │   no, for every span: return the input unchanged, 0 candidates,    ├──┐
- │   0 model calls, ~0.3 ms. 71% of real English prose exits here.    │  │
- └────┬───────────────────────────────────────────────────────────────┘  │
-      │ at least one span matched                                        │
-      v                                                                  │
- ┌────────────────────────────────────────────────────────────────────┐  │
- │ [1] RETRIEVE         index.search(utterance, binding)              │  │
- │                                                                    │  │
- │   for each n-gram span, cheapest path first:                       │  │
- │                                                                    │  │
- │   a. EXACT      normalise(span) in the exact-form map              │  │
- │                 -> Candidate(score 1.00, matched_via .._variant)   │  │
- │                                                                    │  │
- │   b. PHONETIC   only for spans that did not match exactly:         │  │
- │                 keys = metaphone( fold( readings(span) ) )         │  │
- │                 any lexeme sharing a key becomes a candidate,      │  │
- │                 scored by BlendedComparator:                       │  │
- │                    0.40 x metaphone-key Jaccard                    │  │
- │                  + 0.35 x Jaro-Winkler                             │  │
- │                  + 0.25 x normalised indel distance                │  │
- │                 kept only if distance <= 0.34                      │  │
- │                                                                    │  │
- │   c. DOMINANCE  drop any span beaten by a better one for the       │  │
- │                 SAME lexeme; score first, length as tiebreak       │  │
- │                                                                    │  │
- │   no candidate survives: return the input unchanged                ├──┤
- └────┬───────────────────────────────────────────────────────────────┘  │
-      │ up to 8 candidates, best first                                   │
-      v                                                                  │
- ┌────────────────────────────────────────────────────────────────────┐  │
- │ [2] ADJUDICATE       one pass of the policy stack per candidate    │  │
- │                                                                    │  │
- │   ordered cheap-and-decisive first, so a veto short-circuits.      │  │
- │   each policy sees only the candidate and the context.             │  │
- │                                                                    │  │
- │    #  policy             fires when                       signal   │  │
- │    1  suppression        the user already said no         VETO     │  │
- │    2  verbatim           inside quotes or code            VETO     │  │
- │    3  already_canonical  the text is already right        VETO     │  │
- │    4  script_fit         Devanagari in, Latin out         VETO     │  │
- │    5  scope_fit          an app-native term, elsewhere    VETO     │  │
- │    6  exact_variant      a form really produced           SUPPORT  │  │
- │    7  phonetic           a form that sounds right         SUPPORT  │  │
- │    8  common_word_guard  the surface is an ordinary word  VETO     │  │
- │    9  cooccurrence       terms learned together           SUPPORT  │  │
- │   10  conflict           two memories, one sound          VETO     │  │
- │   11  recency            a decayed memory, unsupported    OPPOSE   │  │
- │                                                                    │  │
- │   weights: exact_variant +0.62, phonetic +0.30 to +0.65,           │  │
- │   cooccurrence up to +0.25, scope_fit +0.18, recency negative      │  │
- │                                                                    │  │
- │   score = sum of the signed weights                                │  │
- │                                                                    │  │
- │      any VETO         ─────────────────────────────►  ABSTAIN      │  │
- │      score >= 0.55    ─────────────────────────────►  APPLY        │  │
- │      score >= 0.30    ─────────────────────────────►  PROPOSE      │  │
- │      otherwise        ─────────────────────────────►  ABSTAIN      │  │
- │                                                                    │  │
- │   every policy's signal, weight, reason code and rationale is      │  │
- │   kept, for abstentions exactly as much as for changes             ├──┤
- └────┬───────────────────────────────────────────────────────────────┘  │
-      │ at least one APPLY                                               │
-      v                                                                  │
- ┌────────────────────────────────────────────────────────────────────┐  │
- │ [3] APPLY            splice accepted replacements                  │  │
- │                                                                    │  │
- │   - right-to-left, so earlier offsets stay valid                   │  │
- │   - longest span first, so "Shreyaa Bhattacharya" beats "Shreya"   │  │
- │   - overlapping spans: the first one placed wins                   │  │
- │   - casing carried from the source, unless an instruction locks    │  │
- │     it ("always lowercase, even sentence-initial")                 │  │
- └────┬───────────────────────────────────────────────────────────────┘  │
-      │                                                                  │
-      v                                                                  │
- ┌────────────────────────────────────────────────────────────────────┐  │
- │ [4] VERIFY           live formatter only                           │  │
- │                                                                    │  │
- │   token-level edit distance against the unconditioned text.        │  │
- │   a result that changed more than it was licensed to is            │  │
- │   rejected, and the deterministic output stands.                   │  │
- └────┬───────────────────────────────────────────────────────────────┘  │
-      │                                                                  │
-      v                                                                  │
- ┌────────────────────────────────────────────────────────────────────┐  │
- │ [5] RECORD           one Adjudication row, ALWAYS                  │◄─┘
- │                                                                    │
- │   including the calls where nothing happened, because an           │
- │   abstention with a reason is a decision and has to be as          │
- │   inspectable as a change                                          │
- └────┬───────────────────────────────────────────────────────────────┘
-      v
-  memory_aware_text   "Ask Aadith Narayanan to review the Kivi rollout."
-  + adjudication      every candidate, every policy, every reason
+## 4. Dictionary 
+
+One obvious solution would be a dictionary mapping incorrect to correct forms.
+For example: 
+
+    my aura -> Mayura
+    adith -> Aadith
+
+Suppose we have an entry for `my aura -> Mayura`, and consider the
+following inputs: 
+
+| Input | Dictionary | Correct |
+|------------|------------|---------| 
+| My aura translated the Hindi line incorrectly. | Mayura | Mayura |
+| My aura reading was completely off that day. | Mayura | My aura |
+| She wrote "my aura". | Mayura | my aura |
+| I had my aura read yesterday. | Mayura | my aura |
+
+Only 1 out of 4 is correct. Arguably all 3 incorrect corrections are worse 
+than making no change. The user would then feel obliged to check each
+sentence, which is more onerous than correcting the occasional incorrect name.
+
+So a major design goal is to ensure that deciding to leave a word or phrase
+unchanged is given as much consideration as deciding to change it. Out of 1911 
+cases in our test set, 998 should result in no change. Some of these may still
+warrant a suggestion being offered to the user. The 15 'learn' cases check 
+various aspects of the state of Memory independently.
+
+--- 
+
+# II. Terminology 
+
+## 5. Glossary 
+
+### 5.1 Input 
+
+**Utterance:** all information available to us about a single dictation. It
+consists of: 
+
+| Field | Description | 
+|-------|-------------| 
+| asr_text | output from ASR | 
+| formatted_text | after formatting | 
+| app | application in use, eg `com.tinyspeck.slackmacgap` | 
+| persona | optionally set by user, eg 'Work', 'Personal' |
+| surrounding_text | text around insertion point, if available | 
+
+Code: class `Utterance` in `src/psm/domain/models.py`. 
+
+**Span:** a range of characters within a string, plus the corresponding
+substring: `(start, end, substring)`. We use character ranges because when 
+substituting one substring for another we want to insert the new string back
+into the original string with appropriate surrounding punctuation.
+
+**N-gram span:** all contiguous sequences of 1 to N words in a string. For
+example, "ask adith narayanan" gives 6 spans: "ask", "adith", "narayanan",
+"ask adith", "adith narayanan", "ask adith narayanan". This allows us to find 
+multi-word names, without needing to know in advance the number of words.
+
+### 5.2 Memory 
+
+**Lexeme:** a 'thing' the user has a name for. It may consist of more than one
+word. Examples: `Aadith Narayanan`, `#eng-asr`, `theek hai`, `MLOps`. Each
+has: 
+
+| Field | Description | 
+|-------|-------------| 
+| canonical | 'correct' form | 
+| kind | eg person, org, product, place, term, code_symbol, handle, phrase |
+| variants | other forms seen | 
+| guards | conditions precluding use of this Lexeme | 
+| bindings | scopes in which this Lexeme applies | 
+| instruction | instruction from user | 
+| confidence | see below | 
+| state | proposed, active, dormant, suppressed, retired | 
+| prior | see below | 
+
+Code: class `Lexeme` in `src/psm/domain/models.py`. 
+
+**Variant:** a form which has been seen standing in for the canonical form.
+For example, `adith narayanan` is a variant of `Aadith Narayanan`. Each variant 
+has an associated **provenance**: 
+
+| Provenance | Description | 
+|------------|-------------| 
+| observed | ASR produced this form | 
+| declared | user told us | 
+| generated | we generated it phonetically | 
+
+These are ordered by decreasing 'reliability'. We expect forms actually 
+produced by the ASR to be most reliable, followed by those declared by the user,
+and finally forms we have generated. This ordering is significant when applying 
+the `common_word` guard. 
+
+**Guard:** a condition under which a Lexeme should not be used. Currently:
+
+| Guard | Description | 
+|-------|-------------| 
+| common_word | surface form is an ordinary English word |
+| lexical_context | certain other words appear nearby | 
+| semantic_context | model judges sense inappropriate (not currently used) |
+| scope | not bound to current scope | 
+| verbatim | inside quotes, or code block | 
+| user_suppression | user has suppressed this Lexeme across applications |
+
+**Binding / scope:** scope to which a Lexeme, or piece of evidence about it,
+pertains. Currently one of `global`, `app` or `persona`. For example, evidence 
+received about a Lexeme while using app X will result in a Binding to that app.
+This may or may not mean that the Lexeme applies when using other apps - it
+depends on the nature of the Lexeme. `#eng-asr` is likely only relevant in
+Slack; on the other hand we'd expect a person's name to be spelled the same in
+all applications. See §8.4. 
+
+**Tombstone:** record of a deleted or renamed Lexeme, including its old forms.
+Deleted Lexemes are marked as retired.
+
+### 5.3 Evidence 
+
+**Observation:** an immutable record of some event. Observations consist of:
+
+| Field | Description | 
+|-------|-------------| 
+| source | how obtained | 
+| before, after | relevant forms | 
+| polarity | supports or contradicts | 
+| binding | scope | 
+| at | date/time | 
+| accepted | whether considered real evidence | 
+
+There are 8 sources of Observation, with associated default weights:
+
+| Source | Description | Weight | 
+|--------|-------------|--------| 
+| declared | user added Lexeme | 3.0 | 
+| instruction | user instruction | 3.0 | 
+| revert | user undid one of our changes | 2.0 (negative) |
+| post_edit | user amended our inserted text | 1.0 | 
+| import | imported from external source | 1.0 | 
+| dismissal | user declined suggested change | 1.0 (negative) | 
+| repetition | user repeated term in their own text | 0.5 |
+| ambient | seen in surrounding text | 0.25 | 
+
+Polarity is `supports` if, for example, the user has declared a Lexeme or
+amended text to match it, and `contradicts` if, for example, they reverted a
+change we made. 
+
+### 5.4 Belief 
+
+**Confidence:** degree of belief that a given Lexeme applies, given a match.
+It is calculated from the sums of weights of supporting and contradicting
+Observations, both decayed with time, plus the decayed prior. That is, it is a Beta
+distribution (see §8.2). So we have: 
+
+    alpha = prior.alpha + sum of decayed weights of supporting Observations
+    beta = prior.beta + sum of decayed weights of contradicting Observations
+    confidence = alpha / (alpha + beta)
+
+and we also define: 
+
+strength = alpha + beta - 2 
+
+So confidence tells us how strongly we believe the Lexeme applies, while
+strength gives an indication of the total amount of evidence for and against.
+For example we might have confidence 0.67 based on a single Observation
+supporting, and no contradictions; or confidence 0.90 based on 8 supporting and
+no contradictions. We would only want to act on the latter.
+
+Weights of Observations decay exponentially over time, with a 90 day half-life.
+That is, an Observation is worth half as much after 3 months. `decay =
+exp(-ln(2) * age / 90)`. 
+
+**State:** one of the following, depending on current values of confidence,
+strength, and time since last use. It is recalculated on load and after an Observation:
+
+| State | Description | Condition | 
+|-------|-------------|-----------| 
+| proposed | known, but not yet trusted | below threshold |
+| active | eligible for application | confidence >= 0.60 and strength >= 1.5 |
+| dormant | will only apply on an observed variant | confidence < 0.35, or decay < 0.25 |
+| suppressed | a suppression Guard applies | 2 or more reverts in one scope |
+| retired | user has deleted | | 
+
+### 5.5 Decision making 
+
+**Candidate:** a Lexeme which may apply to a particular Span in an Utterance.
+Associated with it is information on how it was identified and with what
+score. 
+
+**Matched via:** one of: `observed_variant`, `declared_variant`, 
+`generated_variant`, `canonical`, `phonetic`. Exact matches score 1.00.
+Phonetic matches score 1 minus the distance.
+
+**Policy:** a rule returning an opinion as to whether a given Candidate should
+be used. Currently 11 policies. Each returns: 
+
+| | | 
+|-|-| 
+| signal | one of SUPPORT, OPPOSE, VETO, NEUTRAL | 
+| weight | a number, ignored if signal is VETO |
+| reason | a code | 
+| rationale | a sentence | 
+
+A VETO will prevent use of the Candidate, irrespective of signals from other
+Policies. No Policy is aware of signals returned by any other. This allows 
+Policies to be individually disabled for testing purposes.
+
+**Verdict:** one of APPLY, PROPOSE, ABSTAIN. 
+
+**Reason code:** code indicating why the Verdict was reached. There are currently 
+25. All hand-written application cases assert the expected Reason code as well as expected output,
+to ensure correct reasoning. 
+
+**Resolution:** information about decision re one Candidate. That is, the 
+Verdict, score, Reason code and rationale, replacement if applicable, and
+signals, weights and rationales from each Policy. 
+
+**Adjudication:** all information about decisions made re one Utterance,
+including Utterance itself, output, Resolutions re each Candidate, whether Gate
+opened, cost, and timestamp. An Adjudication is normally logged for each dictation,
+regardless of whether any changes were made. 
+
+--- 
+
+# III. How it works 
+
+## 6. End-to-end process 
+
+Various objects and functions described in §5 come into play in the sequence
+shown below. There are two main paths through the code, depending on whether we
+are processing an Utterance or learning. 
+
+If formatted text is supplied, processing starts at [0]. Otherwise the
+configured formatter runs first. The live formatter checks its output
+against the ASR text before passing it on to Memory.
+
+```text
+User dictates "ask adith narayanan why my aura translated the hindi line incorrectly"
+    |
+    v
+Speech recognition (upstream)
+    |
+    v
+Formatter (passthrough by default)
+    |   The optional live formatter receives terms bound to this context
+    |   and their instructions. It rejects changes exceeding 34% of the
+    |   original token count, ignoring case and punctuation.
+    v
+[0] GATE
+    |   Check spans of 1 to 5 words against exact and phonetic keys.
+    |   No matches -> [4], text unchanged.
+    v
+[1] RETRIEVE
+    |   Exact match -> score 1.00. Otherwise compare forms sharing a
+    |   phonetic key and keep those within distance 0.34 (§9.3).
+    |   For overlapping spans of the same Lexeme, prefer the higher
+    |   score, then the longer span. Keep up to 8 Candidates.
+    |   No Candidates -> [4], text unchanged.
+    v
+[2] ADJUDICATE
+    |   Apply Policies in order to each Candidate. A VETO ends the
+    |   decision for that Candidate. Otherwise sum the weights.
+    |
+    |   Observed Variant     0.62 plus 0.02 per observation, capped at 0.72
+    |   Co-occurrence        0.25 per related term, capped at 0.45
+    |
+    |   Any VETO                                    -> ABSTAIN
+    |   Score >= 0.55 and Lexeme not PROPOSED        -> APPLY
+    |   Score >= 0.30                                -> PROPOSE
+    |   Otherwise                                    -> ABSTAIN
+    v
+[3] APPLY
+    |   Select longer spans first, skipping overlaps. Replace from
+    |   right to left so character offsets remain valid.
+    v
+[4] RECORD
+    |   Log the Adjudication, including decisions to leave text alone.
+    v
+"Ask Aadith Narayanan why Mayura translated the Hindi line incorrectly." + Adjudication
 ```
 
-**The learning path is separate and runs on a different trigger.** Nothing in
-the diagram above writes to memory:
+Learning follows an entirely separate path, triggered by different events.
 
-```
-  the user edits inserted text  /  adds a term  /  undoes a correction
-      │
-      v
- ┌────────────────────────────────────────────────────────────────────┐
- │ [L1] JUDGE     is this phonetic evidence, or a rewrite?            │
- │                                                                    │
- │   token-diff before → after, and score ONLY the changed span:      │
- │     "Adith Kulkarni" → "Aadith Kulkarni"      distance 0.09  ✓     │
- │     "ship it Tuesday" → "ship it Thursday"    distance 0.61  ✗     │
- │     "Ask X to review" → "Please ask X when…"  words added   ✗      │
- │                                                                    │
- │   A rejected observation is still logged. Declining to learn is    │
- │   itself a decision worth being able to inspect.                   │
- └────┬───────────────────────────────────────────────────────────────┘
-      v
- ┌────────────────────────────────────────────────────────────────────┐
- │ [L2] ATTRIBUTE  which lexeme does this belong to?                  │
- │   exact form → phonetic proximity ≤ 0.20 → otherwise create a new  │
- │   one. Instructions, renames and deletions branch here: they are   │
- │   not corrections and are handled separately.                      │
- └────┬───────────────────────────────────────────────────────────────┘
-      v
- ┌────────────────────────────────────────────────────────────────────┐
- │ [L3] APPEND     one immutable Observation onto the log.            │
- │                 Nothing else is authoritative.                     │
- └────┬───────────────────────────────────────────────────────────────┘
-      v
- ┌────────────────────────────────────────────────────────────────────┐
- │ [L4] PROJECT    recompute EVERY lexeme from (prior + log):         │
- │                                                                    │
- │   alpha = prior.alpha + Σ decayed weights of supports              │
- │   beta  = prior.beta  + Σ decayed weights of contradictions        │
- │   confidence = alpha / (alpha + beta)                              │
- │   strength   = alpha + beta − 2                                    │
- │   decay      = exp(−ln2 × age_days / 90)                           │
- │                                                                    │
- │   guards derived from the log (2 reverts in a scope → suppression) │
- │   state derived from confidence, strength and disuse               │
- └────┬───────────────────────────────────────────────────────────────┘
-      v
- ┌────────────────────────────────────────────────────────────────────┐
- │ [L5] REINDEX    rebuild the blocking index.                        │
- │                 It is a cache and is never authoritative.          │
- └────────────────────────────────────────────────────────────────────┘
+```text
+User amends text we inserted or declares a new term
+    |
+    v
+[L1] JUDGE
+    |   For post-edits, score only the changed spans (§10).
+    |   "Adith" -> "Aadith"          distance 0.04, accepted
+    |   "Tuesday" -> "Thursday"      distance 0.49, rejected
+    |   Rejected Observations are still logged.
+    v
+[L2] ATTRIBUTE
+    |   For accepted edits, use the specified Lexeme, an exact match
+    |   or the nearest match within distance 0.20. Otherwise create
+    |   a new Lexeme. Handle instructions, renames and deletes separately.
+    v
+[L3] APPEND
+    |   Append the Observation to the Log.
+    v
+[L4] PROJECT
+    |   Recompute confidence and state from the prior and Log (§8.2).
+    |   Add suppression Guards where required.
+    v
+[L5] REINDEX
+        Rebuild the blocking index.
 ```
 
-## 7. One sentence, followed all the way through
+## 7. Example sentence end-to-end 
 
-Input: the user says *"the sarvam kiwi service is dropping requests"* in Slack.
-
-**Memory holds**, among 24 terms:
+See cases A2-004 and B1-004. Suppose Memory currently contains:
 
 ```
-  Kivi            active   conf 0.88  strength 6.0
-                  variants: kiwi (observed 6×), kivvy (observed), kivy (generated)
-                  guards:   common_word, lexical_context
-  Sarvam          active   conf 0.86  strength 5.0
-                  variants: survam, sarwam, sarvam ai, server (all observed)
+Mayura: active, conf 0.75, strength 2.0
+variants: my aura (observed 2 times), mayoora (generated)
+guards: common_word, lexical_context
 ```
 
-**Formatter output:** `The Sarvam Kiwi service is dropping requests.`
+plus 23 other terms. The user dictates "my aura translated the hindi line
+incorrectly" into Slack.
 
-**[0] Gate.** Spans include `Sarvam`, `Kiwi`, `service`, `Sarvam Kiwi`, … .
-`normalise("kiwi") = "kiwi"` is an exact key. The gate opens.
+**Formatter:** "My aura translated the Hindi line incorrectly."
 
-**[1] Retrieve.** Two candidates survive:
+**[0] Gate:** Normalise("My aura") = "my aura" exists as an exact-form key,
+so the Gate opens.
 
-```
-  span "Sarvam"  → lexeme Sarvam   via canonical            score 1.00
-  span "Kiwi"    → lexeme Kivi     via observed_variant     score 1.00
-```
-
-**[2] Adjudicate - the `Sarvam` candidate.**
-
-| policy | signal | weight | why |
-|---|---|---|---|
-| `already_canonical` | **VETO** | - | the text already reads 'Sarvam' |
-
-Verdict `ABSTAIN`, reason `already_canonical`. Nothing to do, and - importantly
-- no model call. Cases B5-001 and B5-002 assert exactly this zero-cost path.
-
-**[2] Adjudicate - the `Kiwi` candidate.**
-
-| policy | signal | weight | why |
-|---|---|---|---|
-| `scope_fit` | NEUTRAL | +0.00 | global memory, applies everywhere |
-| `exact_variant` | SUPPORT | +0.72 | 'Kiwi' is a known observed variant of 'Kivi', seen 6× |
-| `common_word_guard` | SUPPORT | +0.30 | 'kiwi' is an ordinary word, **but** 'Sarvam' and 'service' are registered support tokens |
-| `cooccurrence` | SUPPORT | +0.12 | Sarvam and Kivi were learned together |
-
-Score `1.14 ≥ 0.55`, no veto → **APPLY**, reason `context_supported`.
-
-**[3] Apply.** Splice `Kiwi → Kivi`. Casing carried from the source.
-
-**Output:** `The Sarvam Kivi service is dropping requests.`
-
----
-
-Now the same memory, the same user, a different sentence: *"i ate a kiwi for
-breakfast"*, in Mail.
-
-**[1] Retrieve.** One candidate: span `kiwi` → lexeme `Kivi`, score 1.00.
-
-**[2] Adjudicate.**
-
-| policy | signal | weight | why |
-|---|---|---|---|
-| `scope_fit` | NEUTRAL | +0.00 | global memory, applies everywhere |
-| `exact_variant` | SUPPORT | +0.72 | 'kiwi' is a known observed variant of 'Kivi', seen 6× |
-| `common_word_guard` | **VETO** | - | 'kiwi' is also an ordinary English word and **nothing in this sentence suggests 'Kivi'** |
-
-Verdict `ABSTAIN`, reason `common_word_guard`. **Output unchanged.**
-
-The two sentences differ only in their other words. That is the entire product:
-the same match, the same score from the same evidence, and opposite answers,
-because one sentence contains support for the term and the other does not.
-
-## 8. The four ideas the design rests on
-
-### 8.1 Memory is derived, never stored
-
-The authoritative state is an **append-only log of observations**. Every field a
-reviewer sees - confidence, state, variants, guards - is *recomputed* from that
-log rather than being edited in place. This is the pattern usually called event
-sourcing.
-
-Four things the brief asks for fall out of it rather than needing machinery:
-
-| Requirement | How it falls out |
-|---|---|
-| **Per-case memory state** in the evaluation | replay the log up to time *t* |
-| **Provenance** - "why do you believe that?" | every field traces to observations |
-| **Reset** | truncate the log |
-| **Reproducibility** | same log + same clock = same memory, byte for byte |
-
-The cost is that every load recomputes. With hundreds to low-thousands of terms
-that is sub-millisecond, and the projection doubles as the repair path if the
-cached tables ever drift.
-
-Code: `src/psm/engine/projector.py`.
-
-### 8.2 Confidence is a Beta posterior, not a counter
-
-The naive approach is a counter: seen 5 times, reverted twice, net 3. That
-breaks in three places, and the Beta posterior fixes all three at once.
-
-A Beta distribution is the standard way to represent belief about a probability
-when you have counted successes and failures. Two parameters:
+**[1] Retrieve:** 1 Candidate:
 
 ```
-    alpha = 1 + Σ (weight × decay) over supporting observations
-    beta  = 1 + Σ (weight × decay) over contradicting observations
+span "My aura" -> Lexeme Mayura, via observed_variant, score 1.00
 ```
 
-The `1 +` on each is the **uniform prior**: before any evidence, alpha = beta = 1
-and the belief is 0.5 - no opinion. Two derived quantities:
-
-```
-    confidence = alpha / (alpha + beta)      the belief
-    strength   = alpha + beta − 2            how much evidence backs it
-```
-
-**What this buys, concretely:**
-
-**A revert is ordinary arithmetic.** It adds to `beta`. No special case, no
-"undo" logic, no separate penalty table. Contradicting evidence is just
-evidence with the other sign.
-
-**It distinguishes 0.5-from-nothing from 0.5-from-a-lot.** Two terms can both
-sit at confidence 0.5 - one because nothing is known, one because it has been
-confirmed ten times and reverted ten times. A counter cannot tell them apart;
-`strength` can, and activation requires **both** confidence ≥ 0.60 and strength
-≥ 1.5. This is why a single sighting *proposes* rather than *acts*.
-
-**Decay makes an old memory uncertain rather than wrong.** Because decay
-multiplies the evidence and not the belief, an unused term's alpha and beta both
-shrink toward the uniform prior: a colleague not mentioned since April drifts
-back toward 0.5 rather than toward 0. A counter would either keep it at full
-strength forever or drive it negative.
-
-**Worked example.** A term seeded with alpha 5, beta 1 - confidence 0.83,
-strength 4:
-
-| Event | alpha | beta | confidence | strength | state |
-|---|---|---|---|---|---|
-| seeded | 5.0 | 1.0 | 0.83 | 4.0 | active |
-| + one post-edit (weight 1.0) | 6.0 | 1.0 | 0.86 | 5.0 | active |
-| + one revert (weight 2.0) | 6.0 | 3.0 | 0.67 | 7.0 | active |
-| + a second revert | 6.0 | 5.0 | 0.55 | 9.0 | **suppressed** (guard) |
-| one year later, untouched | 3.0 | 3.0 | 0.50 | 4.0 | dormant |
-
-After a year the belief has regressed toward no opinion, not inverted. And the
-second revert triggers a guard rather than waiting for the arithmetic: two
-explicit refusals from the user outrank any score.
-
-### 8.3 A decision is a stack of independent policies
-
-Eleven policies, in a fixed order, each returning a signal, a weight, a reason
-code and a rationale. Three properties matter:
-
-**No policy sees another's answer.** They receive the candidate and the context,
-nothing else. So removing one from the list cannot change how the others behave.
-
-**Therefore an ablation is a configuration list, not a code branch.** Every row
-of the ablation table in the README was produced by
-`python -m psm.cli eval --policies …` with no code edited. That is what makes
-"the guards are worth 16 cases" a measurement rather than an assertion.
-
-**Order matters for cost, not for correctness.** The cheap decisive vetoes run
-first so a blocked candidate short-circuits, but because a VETO is absolute the
-result would be the same in any order.
-
-Code: `src/psm/engine/policies/`, one file per family; `src/psm/config.py`
-holds the default list.
-
-### 8.4 A binding says where evidence arrived, not where a name is valid
-
-This one is here because it was wrong for most of the build, and getting it
-wrong produced the worst class of failure the system has.
-
-Every observation carries a **binding**: the application the user was typing in
-when the evidence arrived. Corrections made in Slack bind to Slack. That much is
-just bookkeeping. The mistake was in what the engine then did with it - a
-mismatch between a lexeme's binding and the current application was an absolute
-veto, on the reasoning that "a Slack handle is wrong in an email".
-
-That is sound for a Slack handle and wrong for almost everything else, because
-it promotes a fact about the user's afternoon into a fact about the world.
-Consider a colleague whose name you first corrected in Mail:
-
-```
-  Shreya Menon    active   conf 0.89   bound to com.microsoft.Outlook
-                  variants: shreya menon (observed 2x), shreya menan (observed 2x)
-```
-
-Dictate *"ask shreya menan for the revised quote"* in Slack. Memory holds an
-exact observed form for that exact mishearing. Under the old rule the output was
-left as **"Shreya Menan"**: the system knew the answer, had recorded it, and
-refused to give it because a different window was in focus. To a user that reads
-as the product forgetting who someone is when they switch app.
-
-The fix is to separate two questions the veto had been answering at once:
-
-| Question | Whose job |
-|---|---|
-| *Is this term applicable here at all?* | scope - but only for terms whose binding is intrinsic |
-| *Which of two rival terms did the user mean?* | the conflict policy, which does it in every application |
-
-A binding is intrinsic when the term **names something that exists inside one
-application**: `#eng-asr` is a channel, `prod` is a deployment target in one
-team's tooling. Writing those into an email is not a spelling to fix; it is a
-reference to something that is not there. Every other kind - person, org,
-product, place, term, phrase - keeps its spelling wherever it is typed.
-
-So `scope_fit` now vetoes only for `handle` and `code_symbol`. For everything
-else a matching scope *adds* confidence (+0.18) and a mismatching scope withholds
-that bonus. Nothing is lost: the work the veto was really doing - keeping two
-people with the same-sounding name apart - was already being done by the conflict
-policy, which does not care which window is open.
-
-Three cases pin the rule, and they are worth seeing together:
-
-| Utterance | App | Answer | Because |
-|---|---|---|---|
-| "ask shreya menan for the revised quote" | Slack | **Shreya Menon** | a person keeps her spelling; the binding was a note about where we learned it |
-| "i posted the trace in hash eng asr" | Mail | *unchanged* | `#eng-asr` is a channel that does not exist in Mail |
-| "ask shreya to send the deck across" | Slack | *unchanged* | two people answer to "Shreya" and only one is in scope - being in scope is not evidence about **who was meant** |
-
-The third row is the one that keeps the change from overreaching. Having
-weakened scope as a gate, it would have been easy to let it act as a tiebreaker
-and pick the in-scope Shreya. That is a coin-flip with extra steps: which
-colleague you meant is not determined by which window is open, and putting the
-wrong person's name in a message is the worst thing this system can do.
-
-**What it cost.** The derived evaluation had a 69-case `scope_mismatch` family
-that asserted the old semantics for *every* kind, and 66 of them broke. They
-were not bent to fit - the generator was rewritten to decide the expectation
-from the term's kind, which splits the construction into two families that now
-prove opposite halves of the rule: `scope_mismatch` (3 cases, app-native terms,
-must stay quiet) and `scope_carryover` (66 cases, everything else, must still
-correct). One hand-written case, **A15-001**, was added for the same reason and
-is flagged `authored_before_engine: false`, because it was written after the
-engine gave the wrong answer. §19 records both.
-
-**Why it was not caught earlier.** The fixture and the engine agreed: the
-generated family was built from the same belief the engine held, so it confirmed
-it 69 times over. That is the failure mode of any generated suite whose author
-also wrote the system. It took someone using the demo and saying "that is
-obviously wrong".
-
-Code: `src/psm/engine/policies/context.py`, `ScopeFitPolicy` and
-`APP_NATIVE_KINDS`.
-
-## 9. Phonetics from first principles
-
-This is the machinery that lets the system find `Aadith` when the recogniser
-wrote `Adhith` - a form it has never seen before. Four layers, applied in order.
-
-### 9.1 Normalisation
-
-Lowercase, strip punctuation, collapse whitespace. `"Aadith,"` → `"aadith"`.
-Extended to cover Indic combining marks, for reasons in §9.4.
-
-### 9.2 The romanisation fold
-
-**The problem.** A recogniser trained mostly on English has to write an Indian
-name in the Latin alphabet, and the alphabet does not carry the distinctions the
-name has. So the *same* name comes out spelled several ways:
-
-```
-    Vishwanathan / Viswanathan / Vishvanathan
-    Aadith / Adith / Aadhith
-    Tanvi / Thanvi / Tanwi
-    Patil / Phatil
-```
-
-These are not random typos. They follow a small number of documented, regular
-correspondences between Indic phonology and English orthography:
-
-| Correspondence | Examples |
-|---|---|
-| aspiration is optional in writing | kh~k, gh~g, th~t, dh~d, bh~b |
-| **p, ph and f are one sound** | Patil ~ Phatil ~ Fatil |
-| sibilants collapse | sh~s, zh~s |
-| vowel length is unmarked | aa~a, ee~i, oo~u |
-| v and w merge in Indian English | Tanvi ~ Tanwi |
-| word-final schwa is unstable | Ram ~ Rama |
-| **y and i alternate** | Vaidyanathan ~ Vaidianathan, Iyer ~ Iier |
-
-The **fold** applies all of these as rewrite rules, collapsing every spelling of
-one name to the same string. `fold("phatil") == fold("patil") == "patil"`.
-
-It is applied **identically to both sides of every comparison**, which is what
-makes it a canonicalisation rather than a guess. It also mangles English -
-"the" becomes "te" - and that is fine, because both sides get the same
-treatment and only convergence matters.
-
-The two rules in bold were added late, after the derived evaluation tier found
-them missing. §18 tells that story.
-
-Code: `src/psm/adapters/phonetics/indic.py`.
-
-### 9.3 Metaphone keys and blocking
-
-**Metaphone** is a classic algorithm that reduces a word to a consonant skeleton
-representing roughly how it sounds. `metaphone("Kivi") = "KF"`.
-
-**Blocking** is the reason it is used. Comparing a span against all 367 terms in
-memory would be slow. Instead every term is indexed under its phonetic keys, and
-a span is only compared against terms that share a key. Typically that is a
-handful rather than hundreds, which is why a call that finds nothing costs about
-0.22 ms and one that retrieves about 1.7 ms against a 367-term memory (S5).
-
-Keys are computed on the *folded* form, and three sets are generated per form:
-the whole phrase, each token, and the consonant skeleton. Minimum key length is
-2 - set to 3 at one point, which made `metaphone("Kivi") = "KF"` unindexable and
-broke retrieval for the flagship example.
-
-**Comparison.** Once a handful of candidates share a key, they are scored by a
-blend of three measures, because each catches errors the others miss:
-
-```
-    0.40 × metaphone-key Jaccard    do they sound alike?
-  + 0.35 × Jaro-Winkler             do they start alike? (good for names)
-  + 0.25 × normalised indel         how many edits apart?
-```
-
-Code: `src/psm/adapters/phonetics/dmetaphone.py`.
-
-### 9.4 Native Indic scripts
-
-Everything above works on Latin text. Indian users also dictate in their own
-scripts, and the same problems occur there: vowel length, aspiration, word
-boundaries.
-
-**The key observation** is that the nine Indic Unicode blocks this system
-supports are **ISCII-aligned**: the same consonant sits at the same offset in
-each block. `क` is Devanagari 0x0900+0x15; `ক` is Bengali 0x0980+0x15. So one
-transliteration table, applied at a block offset, serves all nine:
-
-| Script | Block base |
-|---|---|
-| Devanagari | 0x0900 |
-| Bengali | 0x0980 |
-| Gurmukhi | 0x0A00 |
-| Gujarati | 0x0A80 |
-| Odia | 0x0B00 |
-| Tamil | 0x0B80 |
-| Telugu | 0x0C00 |
-| Kannada | 0x0C80 |
-| Malayalam | 0x0D00 |
-
-Native text is transliterated to a rough Latin phonetic form and then goes
-through **exactly the same fold, index and policy stack** as English. There is
-no separate Indic pipeline to keep in sync.
-
-Three details worth knowing:
-
-**The inherent schwa.** In Devanagari, a consonant carries an implied "a" unless
-suppressed. `कमल` is "kamala" or "kamal" depending on the word. Both readings are
-emitted; the comparator decides.
-
-**Ambiguous letters.** ब/व (b/v) are read both ways almost everywhere, not just
-in Bengali, which merged them outright. Every combination is emitted, capped at
-three ambiguous positions per word: this is a *blocking* function, and a bucket
-growing as 2ⁿ costs latency on every utterance.
-
-**Tokenisation.** Python's `\w` does **not** match Indic combining marks -
-matras, virama and anusvara are all Unicode category `Mn`/`Mc`, and
-`'ा'.isalnum()` is `False`. Without an explicit block range in the tokeniser,
-`शर्मा` splits into `['शर', 'म']` and a replacement leaves a dangling matra.
-This produced a real, visible bug; §18 has it.
-
-**One deliberate asymmetry.** Cross-script *retrieval* is allowed - Devanagari
-text can match a Latin-canonical memory, so the system can tell they are the same
-person. Cross-script *rewriting* is vetoed. Correcting someone's spelling is the
-job; silently changing the alphabet they chose to write in is not.
-
-Code: `src/psm/adapters/phonetics/indic_script.py`,
-`src/psm/engine/policies/script.py`.
-
-### 9.5 Where the phonetic codes come from
-
-There is no external phonetic dictionary and no pronunciation model. Codes are
-computed from the spelling, at index time and at query time, by the pipeline
-above. So it works on names no dictionary contains, needs no download, and is
-deterministic: the same string always produces the same keys.
-
-## 10. How it learns
-
-The application path never writes memory. Learning is a separate path with its
-own trigger, and one rule does most of the work:
-
-> **A post-dictation edit is only phonetic evidence if the replaced text is
-> phonetically close to what replaced it.**
-
-Without that gate, every stylistic edit becomes a spurious lexeme and the store
-fills with noise within a day. With it, the learner ignores rewrites entirely
-and only ever learns about *words*.
-
-The scoring is done on **only the changed span**, not the whole string. This
-matters: "ship it on Tuesday" → "ship it on Thursday" scores 0.27 when compared
-whole - a long shared prefix disguising a change of meaning - and is correctly
-rejected at 0.61 when only `Tuesday → Thursday` is compared. Insertions and
-deletions of whole words are rejected outright.
-
-Three things that are **not** corrections branch off before this:
-
-**Instructions.** "always write it Aadith with two a's" is a rule, not a
-substitution. The term is extracted with a small stated heuristic (a quoted run
-wins; else the longest word that is not an ordinary instruction word) and the
-instruction is stored **verbatim** on the lexeme, because it travels into the
-formatting prompt as the user's own words.
-
-**Renames.** A declared observation naming an existing lexeme with a different
-form is a rename. The old spelling is kept as a variant *and* recorded on a
-tombstone, so it still resolves to the renamed term rather than being learned
-again from zero.
-
-**Deletions.** An explicit forget tombstones the lexeme rather than dropping it,
-so a later sighting does not silently recreate what the user deleted.
-
-Code: `src/psm/engine/learner.py`.
-
----
-
-# Part IV - the code
-
-## 11. Every file, and what it does
-
-```
+**[2] Adjudicate re span "My aura"**
+
+| policy | signal | weight | rationale |
+|--------|--------|--------|-----------|
+| scope_fit | NEUTRAL | 0.00 | Lexeme is global | 
+| exact_variant | SUPPORT | 0.66 | observed_variant, seen 2 times |
+| common_word_guard | SUPPORT | 0.30 | "Hindi" and "translated" are nearby |
+
+So total score 0.96 >= 0.55, and no VETO, so Verdict APPLY, reason
+context_supported. 
+
+**[3] Apply:** Replace "My aura" with "Mayura".
+
+**Output:** "Mayura translated the Hindi line incorrectly."
+
+--- 
+
+Now suppose the same Memory, same user, but they dictate "my aura reading
+was completely off that day" into Mail.
+
+**[1] Retrieve:** 1 Candidate: 
+
+``` 
+span "My aura" -> Lexeme Mayura, via observed_variant, score 1.00
+``` 
+
+**[2] Adjudicate:** 
+
+| policy | signal | weight | rationale | 
+|--------|--------|--------|-----------| 
+| scope_fit | NEUTRAL | 0.00 | Lexeme is global | 
+| exact_variant | SUPPORT | 0.66 | observed_variant, seen 2 times |
+| common_word_guard | VETO | - | "reading" is nearby |
+
+So Verdict ABSTAIN, reason guard_condition_met.
+
+Thus although there is a strong match (0.66) to an observed form, the
+common-word guard prevents substitution. Note this is greater than the minimum 
+required to APPLY (0.55). 
+
+## 8. Key ideas 
+
+### 8.1 Updating Memory 
+
+There are 3 main 'stores' of information: Lexemes with associated Variants;
+Priors; and a Log of Observations. Confidence and state are
+recomputed from the Priors plus current Log of Observations (stage [L4]). New 
+Observations are appended to the Log (stage [L3]). If a Lexeme is reverted 2 
+or more times in the same scope, a Guard is added.
+
+### 8.2 Why use a Beta distribution? 
+
+We want to keep track of how confident we are that a particular Lexeme applies.
+It seems natural to just count the number of times we've seen evidence
+supporting it, minus the number contradicting. There are at least 3 problems 
+with this: 
+
+1. how to treat a revert. Presumably subtract some number, but how much?
+2. distinguish between 0.5 because we know little or nothing, and 0.5 because
+we've seen roughly equal amounts of evidence for and against
+3. how to treat an old Lexeme not seen for some time. Presumably decrease our
+confidence, but how? 
+
+All of these are naturally handled using a Beta distribution with a uniform starting prior:
+
+    alpha = 1 + sum of (weight * decay) over Observations supporting
+    beta = 1 + sum of (weight * decay) over Observations contradicting
+    confidence = alpha / (alpha + beta)
+    strength = alpha + beta - 2
+
+So: 
+
+1. a revert simply increases beta. 
+2. we can distinguish confidence 0.5 with strength 0, from 0.5 with high
+strength. 
+3. as time passes and no new Observations are seen, both alpha and beta tend
+towards 1, ie towards uniform prior, so confidence tends towards 0.5.
+
+Worked example: 
+
+Suppose we start with a Lexeme, alpha = 5, beta = 1, so confidence = 0.83,
+strength = 4. Both reverts are in the same scope.
+
+| Event | alpha | beta | confidence | strength | state | 
+|-------|--------|-------|-------------|-----------|-------| 
+| start | 5.0 | 1.0 | 0.83 | 4 | active | 
+| + 1 post-edit, weight 1 | 6.0 | 1.0 | 0.86 | 5 | active |
+| + 1 revert, weight 2 | 6.0 | 3.0 | 0.67 | 7 | active |
+| + 1 revert, weight 2 | 6.0 | 5.0 | 0.55 | 9 | suppressed |
+| 365 days later | 1.30 | 1.24 | 0.51 | 0.54 | suppressed |
+
+After 1 year, with no further sightings, confidence has decreased to about
+0.51. The Guard added after the 2nd revert still applies.
+
+### 8.3 Decision = stack of 11 independent policies 
+
+Each returning a signal, weight, reason code and rationale. Three key 
+properties: 
+
+- **None sees the output of any other.** All are given only the candidate
+and context, so no policy is sensitive to the absence of any other.
+- So an ablation corresponds to simply omitting one or more policies from
+the list. For example, omitting `common_word_guard` costs 16 passes
+on the 69 hand-written cases (§17).
+- The first VETO ends the decision and determines the reason reported.
+Vetoes that can cheaply decide an issue come first.
+
+One file per broad family of policies, all under `src/psm/engine/policies`.
+The list of policies to apply is defined in `src/psm/config.py`.
+
+### 8.4 Binding relates to source of information about a lexeme
+
+It's worth describing this at some length, because for most of the life of
+the project it was implemented incorrectly, with disastrous consequences.
+
+Observations can be tagged with the application in use when the information
+was obtained. So for example corrections made via Slack would all bind to
+Slack. There is nothing wrong or surprising in that. However, originally the 
+system vetoed any candidate with a different binding to the current
+application, on the grounds for example that a Slack handle would be wrong
+when addressing an email. This turns out to be wrong in all but a few cases,
+as it treats a fact about how the user happened to spend part of an afternoon
+as a general fact about the world. For example, suppose you first saw and 
+corrected someone's name in an email: 
+
+``` 
+Shreya Menon active conf 0.75 bound to com.microsoft.Outlook
+variants: shreya menon (observed 2x), shreya menan (observed 2x)
+``` 
+
+If you then dictate *"ask shreya menan for the revised quote"* into Slack,
+there is an exact match for the mis-heard form of name. The original 
+implementation would leave this uncorrected as **"Shreya Menan"**. That is, 
+it knew the correct name and form, but would refuse to supply it merely
+because a different application happened to have focus at the time! From the 
+user's point of view, the system had forgotten this person's name.
+
+So there are really two distinct questions: 
+
+| Question | Answered by | 
+|----------|-------------| 
+| Is the lexeme appropriate at all in this context? | scope, but only if intrinsic to type of lexeme |
+| If there are competing lexemes, which did the user intend? | conflict |
+
+A lexeme has an intrinsic binding if it **refers to an entity that only
+exists within a particular application**. Examples: a Slack channel name 
+such as `#eng-asr`; a code symbol representing some deployment target in a
+team's set of tools. So writing `#eng-asr` or `prod` in an email would be
+incorrect, and not something to be corrected to another form. But for almost 
+all other types of entity - people, companies, products, locations, phrases
+and so on - there is no reason why the preferred form should not apply
+regardless of application. 
+
+So now `scope_fit` vetoes only for out-of-scope lexemes of type `handle` or
+`code_symbol`. For other types a matching non-global scope will add 0.18 to the
+score; a non-matching one neither adds nor subtracts. Of course all the
+work required to separate competing lexemes with similar sounds will continue
+to be done by the conflict policy, irrespective of application.
+
+Some examples: 
+
+| Dictated | Application | Expected answer | Reason | 
+|-------------------------------|-------------|-----------------------------|--------| 
+| ask shreya menan for... | Slack | **Shreya Menon** | as above |
+| i posted the trace in... | Mail | (no change) | `#eng-asr` is a Slack channel |
+| ask shreya to send... | Slack | (no change) | two people answer to 'Shreya', only one in scope |
+
+It would be tempting, in the last case, to take advantage of the scope and
+prefer one over the other. But there is no reason to suppose that just because
+one person is in scope, that is who the user intended to refer to. So again 
+this would amount to little more than flipping a coin. And substituting the 
+wrong person's name in a message to someone else would probably be the worst
+error the system could make. 
+
+**Impact.** There were 69 tests asserting that a scope mismatch should result
+in no change, for a wide variety of lexeme types. The 3 tests for app-native
+lexemes still expect no change. The other 66 now expect a correction and
+form the scope_carryover family. One additional hand-written test,
+**A15-001**, has been added, flagged `authored_before_engine: false` as it
+arose as a result of incorrect behaviour. All these are described in more 
+detail in §19. 
+
+**Why not noticed earlier?** All these tests were generated from the same
+misunderstanding as was implemented in the code, so naturally passed. It took 
+someone dictating a number of examples, and commenting "that's obviously wrong"
+on one of them, to draw attention to the problem.
+
+Code: `src/psm/engine/policies/context.py`. 
+
+## 9. Deriving phonetic equivalents 
+
+To enable, for example, `Aadhith` to be recognised as a possible mishearing
+of `Aadith`, the formatted text is subjected to a series of transformations:
+
+### 9.1 Collapse to lower case, remove most punctuation, collapse runs of white space
+
+Hyphens, apostrophes and Indic combining characters are retained (§9.4).
+
+### 9.2 Fold together various equivalents 
+
+Various phonemes are not distinguished in written English, or at least not
+consistently, so there may be a number of valid spellings for a given Indian
+name. Examples: 
+
+Vishwanathan, Viswanathan, Vishvanathan 
+Aadith, Adith, Aadhith 
+Tanvi, Thanvi, Tanwi 
+Patil, Phatil 
+
+and so on. Various phonemes tend to correspond fairly consistently to one or
+more English letters or combinations thereof: 
+
+| Phonemes | Typical English letters | 
+|----------|--------------------------| 
+| aspirated consonants | kh, gh, th, dh, bh, or k, g, t, d, b |
+| p, ph, f | p, ph, f | 
+| various sibilants | sh, s, zh |
+| long vowels | aa, ee, i, oo, u | 
+| v, w | v, w | 
+| final 'a' | a, (none) | 
+| i, y | i, y | 
+
+So by applying suitable rewrite rules many equivalent forms of a name can be
+reduced to a single canonical form. For example: 
+
+``` 
+fold("phatil") == fold("patil") == "patil" 
+``` 
+
+Obviously this will 'mis-spell' many English words, for example "the" → "t",
+but this doesn't matter since both input and candidate will be subjected to the
+same transformations. 
+
+Code: `src/psm/adapters/phonetics/indic.py`. 
+
+### 9.3 Compute one or more Metaphone keys; use to restrict set of candidates
+
+It would be impractical to compare an input span against all known lexemes
+(367 in the largest test persona), so instead each is indexed under one or more keys derived from
+its phonetics. For phonetic retrieval only lexemes sharing at least one key with the input are
+considered. This typically reduces the number to be compared from hundreds to a
+handful.
+
+The keys are computed from the folded form, and consist of keys for the whole
+phrase, for each individual token, and for consonant skeletons of at least 3 letters. A minimum
+length of 2 is imposed on keys.
+
+Lexemes sharing one or more keys with the input are then scored as to how
+close a match they are, using a weighted sum of 3 measures:
+
+``` 
+0.40 * Jaccard similarity of sets of Metaphone keys
++ 0.35 * Jaro-Winkler similarity (favours agreement at start of word)
++ 0.25 * normalised indel similarity
+``` 
+
+Code: `src/psm/adapters/phonetics/dmetaphone.py`. 
+
+### 9.4 Native scripts 
+
+Much of the above applies equally well to text in any of the native Indian
+scripts. Vowel lengths, presence or absence of aspiration, and so on, are all
+features that may be omitted or misrepresented when writing a name.
+
+The scripts used here follow the ISCII layout, with most corresponding
+consonants at the same offset within each 128-character block. So one
+table of equivalents suffices for all scripts, applied with an appropriate
+offset: 
+
+| Script | Base of 128-char block |
+|--------------|--------------------------| 
+| Devanagari | 0x0900 | 
+| Bengali | 0x0980 | 
+| Gurmukhi | 0x0A00 | 
+| Gujarati | 0x0A80 | 
+| Odia | 0x0B00 | 
+| Tamil | 0x0B80 | 
+| Telugu | 0x0C00 | 
+| Kannada | 0x0C80 | 
+| Malayalam | 0x0D00 | 
+
+The text is transliterated into a rough phonetic equivalent in Latin script,
+and then subjected to exactly the same series of transformations and tests as
+Latin script.
+
+Three points worth mentioning: 
+
+- A consonant unadorned by vowel marks generally has an implied 'a' following
+it, but not always. For example, the code generates "kamala" and "kml" for
+कमल. The best match is selected later.
+- Various letters are ambiguous as to pronunciation, in particular ब/व may be
+read as b or v. All combinations are generated. To avoid generating an 
+excessive number of variants (since this is a blocking function), no more
+than 3 ambiguous letters will be considered per input span.
+- The standard Python definition of a word character does not include various
+combining marks used to indicate vowels and other modifications. So for 
+example `शर्मा` would split into 2 tokens, `शर` and `म`, and replacing the
+first with the correct form would leave the second dangling. This produced a 
+visible error, see §18. 
+
+As a special case, a candidate in native script may match a lexeme recorded
+with a Latin script canonical form. This allows recognition that two references 
+to the same person may be equivalent, even if one is in native script. However 
+replacing a word in native script with one in Latin script is vetoed. Correcting 
+the spelling of a name is one thing, changing the script in which it is
+written quite another. 
+
+Code: `src/psm/adapters/phonetics/indic_script.py` and 
+`src/psm/engine/policies/script.py`. 
+
+### 9.5 No external dictionary or pronunciation data 
+
+All the above transformations and key computations are performed on demand,
+both for indexing and at query time. So there is no need for any external data
+source listing pronunciations, and no network access is required. As a bonus, 
+the results are deterministic given the input string.
+
+## 10. Learning new terms 
+
+As mentioned above, nothing done as a result of processing a dictation will
+alter Memory. There is a separate code path invoked to learn new terms, which
+is governed by one simple rule: 
+
+> Only treat an edited portion of text as a potential new spelling if it
+> bears a reasonable phonetic resemblance to the text it replaced.
+
+Otherwise every edit made purely to improve style and presentation of the
+finished message would be taken as evidence for a new term.
+
+Only the edited portion of text, not the whole string, is compared against
+the original. This is important, as otherwise for example editing "ship it on
+Tuesday" to "ship it on Thursday" would give a distance of only 0.27, due to the
+long common prefix, whereas comparing just `Tuesday` against `Thursday` gives
+a higher distance of 0.49, correctly indicating a significant change of
+meaning. Insertions and deletions of whole words are rejected for post-edits.
+
+Three types of edit are treated specially:
+
+- **Instructions** such as "always write it Aadith, two a's". The term to be
+associated with the instruction is inferred as follows: if the edited text
+includes quoted material, take that. Otherwise prefer capitalised, hyphenated,
+non-ASCII or tagged words, taking the longest eligible word. The instruction is stored
+verbatim with the lexeme, since it will be included verbatim in prompts to the
+formatter. 
+- **Renames**. If a declaration specifies an existing lexeme by ID but differs in
+form, the existing lexeme is renamed, retaining the old form as a variant.
+In addition a tombstone is created recording the old form, so that future
+occurrences continue to resolve correctly. 
+- **Deletions**. Creating a tombstone recording the deleted lexeme, so that
+future occurrences do not result in it being re-learnt.
+
+Code: `src/psm/engine/learner.py`. 
+
+--- 
+
+# Part IV - description of source files 
+
+## 11. Overview of files
+
+``` 
 src/psm/
-  domain/      the vocabulary and the data shapes. No input, no output.
-  ports/       descriptions of replaceable components. No working code.
-  adapters/    the working components: phonetics, index, storage, clock,
-               language model, formatter
-  engine/      the actual machinery
-  api/         the web server, the demonstration page and the case explorer
-  seed.py      loads the example persona
-  cli.py       the command line
-migrations/    how the database tables get created
-evals/         fixtures, generators, three runners, the stress suite,
-               committed results, and explorer.py which turns them into
-               one browsable page
-tests/         automated tests
-```
+  domain/ definitions of terms, types, and so on. Does not read or write.
+  ports/ interfaces to be implemented elsewhere.
+  adapters/ implementations of above. Also phonetics, memory, time.
+  engine/ main decision-making logic
+  api/ FastAPI server
+  seed.py seeds initial set of known terms
+  cli.py command line interface
+migrations/ Alembic revisions to create database tables
+evals/ various test cases and harnesses, plus expected results
+tests/ unit tests 
+``` 
 
-Three documents, and no more: `README.md` (what it is and how to run it),
-`RUN.md` (the exact review procedure), and this report.
+**domain** 
 
-**`domain/`** - `enums.py` holds every closed vocabulary: sources, provenances,
-states, guard kinds, verdicts, signals, and the 25 reason codes. Each value
-appears in the database, in fixtures and in the API, so adding one is a schema
-change. `models.py` holds frozen dataclasses for everything in §5 - frozen
-because memory is derived, and a mutable one would eventually be mutated behind
-the log's back.
+- `enums.py` enumerates various sets of values used throughout, for example
+sources of observation, states of a lexeme, types of verdict, signals,
+reason codes, and so on.
+- `models.py` defines immutable data types corresponding to most of the
+concepts described in §5.
 
-**`ports/`** - seven `Protocol` definitions with no implementations: `clock`,
-`phonetics`, `index`, `store`, `llm`, `formatter`, `policy`. Nothing in
-`engine/` imports an adapter; it receives one. This is what makes ablations and
-component swaps configuration rather than edits.
+**ports** 
 
-**`adapters/`** - the working parts:
+Seven modules defining 11 Protocols.
 
-| File | What it does |
-|---|---|
-| `clock/system.py`, `clock/frozen.py` | real time; pinned time for reproducible cases |
-| `phonetics/indic.py` | the romanisation fold (§9.2) |
-| `phonetics/indic_script.py` | nine Indic blocks → Latin (§9.4) |
-| `phonetics/dmetaphone.py` | metaphone keys and the blended comparator (§9.3) |
-| `index/inmemory.py` | the blocking index: gate, exact map, phonetic keys, span dominance |
-| `store/sqlite.py` | the observation log and projection tables, SQLAlchemy Core |
-| `store/memory.py` | the same interface in RAM, used by every test and the evaluation |
-| `llm/stub.py` | deterministic, abstains, needs no network - **the default** |
-| `llm/sarvam.py` | the live model over the OpenAI-compatible endpoint |
-| `llm/cassette.py` | record once, replay for ever, keyed by request hash |
-| `formatter/passthrough.py` | the frozen formatter used by the evaluation |
-| `formatter/llm_formatter.py` | the live one: memory-conditioned prompt, output verified |
+| Port | Implementations | 
+|------------|------------------| 
+| clock | `clock.system`, `clock.frozen` | 
+| phonetics | `phonetics.dmetaphone`, `phonetics.null` | 
+| index | `index.inmemory` | 
+| store | `store.sqlite`, `store.memory` | 
+| llm | `llm.stub`, `llm.sarvam`, `llm.cassette` | 
+| formatter | `formatter.passthrough`, `formatter.llm` | 
+| policies | any combination of the 11 defined | 
 
-**`engine/`** - the machinery:
+The appropriate implementations are selected by name and instantiated by
+`Engine.build`. 
 
-| File | What it does |
-|---|---|
-| `text.py` | tokenisation, n-gram spans, protected regions, case matching, right-to-left splicing. The tokeniser explicitly includes the Indic block range (§9.4) |
-| `projector.py` | replays the log into memory state: confidence, strength, decay, derived guards, derived state (§8.1, §8.2) |
-| `learner.py` | §10: judges observations, attributes them, handles instructions, renames and deletions |
-| `guards.py` | synthesises guards rather than requiring hand-written ones, plus the decisive rule: an ordinary English word the recogniser has never actually produced for a term is never corrected |
-| `policies/` | the eleven policies: `suppression.py`; `context.py` (`verbatim`, `scope_fit`, `common_word_guard`, `cooccurrence`); `lexical.py` (`already_canonical`, `exact_variant`, `phonetic`); `script.py`; `conflict.py`; `recency.py` |
-| `adjudicator.py` | runs the stack, sums the weights, applies the thresholds, picks the verdict |
-| `applier.py` | splices accepted replacements into the text |
-| `engine.py` | the facade: `build()` wires everything, `handle()` is the hot path, `dictate()` runs the formatter first, `observe()` is the learning path |
+**adapters** 
 
-**`api/`** - `app.py` is FastAPI, one endpoint per capability; `schemas.py`
-converts domain objects to JSON and is shared with the evaluation, so the API
-and `cases.jsonl` speak the same shapes; `ui.py` is the page, as one string,
-with no build step and no CDN.
+| File | Contents | 
+|---------------------|----------| 
+| `clock/*` | current time, and fixed time for repeatable results |
+| `phonetics/indic.py`| fold various equivalent spellings to one (§9.2) |
+| `phonetics/indic_script.py` | map 9 Indic scripts to approximate Latin equivalent (§9.4) |
+| `phonetics/dmetaphone.py` | compute Metaphone keys and compare (§9.3) | 
+| `index/*` | various indexes over set of candidates, including by phonetic keys |
+| `store/*` | interface to database of observations | 
+| `llm/*` | interface to LLM. Stub always abstains, and requires no network access. |
+| `formatter/*` | interface to formatter. `passthrough` used for testing. |
 
-**`evals/`** - the evidence:
+**engine** 
 
-| File | What it is |
-|---|---|
-| `data/tier_c_application.jsonl` | 69 hand-written cases - the specification |
-| `data/tier_c_learning.jsonl` | 15 hand-written cases about memory, not text |
-| `data/tier_d_generated.jsonl` | 1,842 derived cases - the measurement, rebuilt by `make generate` |
-| `data/persona_seed.json` | the 24-term reproducible persona |
-| `data/personas/` | the native-script and Latin personas the derived tier uses |
-| `gen/indic_names.py` | native-script names and offset-based confusion rules |
-| `gen/build.py` | builds the derived tier deterministically |
-| `harness.py`, `learning.py`, `generated.py` | the three runners |
-| `stress/` | generator and runner for the six stress experiments |
-| `explorer.py` | turns results into one browsable page |
-| `schema/case.schema.json` | the JSON Schema every case is validated against |
-| `results/` | every committed result, regenerable |
+| File | Contents | 
+|--------------------|----------| 
+| `text.py` | functions to split text into tokens and n-grams, identify protected regions, compare case, splice in replacement text |
+| `projector.py` | apply observations to derive current state of Memory (§8.1, 8.2) |
+| `learner.py` | decide whether and how to update Memory with an observation (§10) |
+| `guards.py` | generate guards against replacing ordinary English words |
+| `policies/*` | implementations of 11 policies: `suppression.py` (`suppression`, `verbatim`); `context.py` (`scope_fit`, `common_word_guard`, `cooccurrence`); `lexical.py` (`already_canonical`, `exact_variant`, `phonetic`); `script.py`; `conflict.py`; `recency.py` |
+| `adjudicator.py` | apply policies to one candidate, sum weights, make decision |
+| `applier.py` | splice in replacements | 
+| `engine.py` | top-level functions to build an Engine, handle a dictation, dictate, and observe |
 
-## 12. Configuration and swapping parts
+**api** 
 
-Everything replaceable is named by a string in `src/psm/config.py`, resolved
-through `src/psm/registry.py` by alias or dotted path:
+- `app.py` defines various end-points corresponding to operations the engine
+can perform. Uses FastAPI. 
+- `schemas.py` converts domain objects to JSON for the API.
+- `ui.py` generates single HTML page with all required CSS and JavaScript
+included, to avoid any dependencies on external CDNs or other servers.
 
-| Setting | Default | Alternatives |
-|---|---|---|
-| `clock` | `clock.system` | `clock.frozen` |
-| `phonetics` | `phonetics.dmetaphone` | `phonetics.null` (an ablation) |
-| `store` | `store.sqlite` | `store.memory` |
-| `index` | `index.inmemory` | any `CandidateIndex` |
-| `llm` | `llm.stub` | `llm.sarvam`, `llm.cassette` |
-| `formatter` | `formatter.passthrough` | `formatter.llm` |
-| `policies` | the eleven, in order | any subset - this is how ablations work |
+**evals** 
 
-Every one is overridable by environment variable (`PSM_LLM`, `PSM_POLICIES`, …)
-and by `.env`. Four tests assert that every alias resolves *and* that the engine
-actually honours what is set - because for a while one of them did not, and every
-result file recorded a component that had never run (§18, bug 9).
+- `data/` contains: 
+- `tier_c_application.jsonl` 69 hand-written test cases 
+- `tier_c_learning.jsonl` 15 hand-written test cases relating to state of
+Memory 
+- `tier_d_generated.jsonl` 1842 automatically generated test cases 
+- `persona_seed.json` definition of 24-term persona 
+- `personas/` further personas used when generating automatic tests
+- `gen/` functions to generate automatic tests 
+- `harness.py`, `learning.py`, `generated.py` to run each set of tests
+- `stress/` functions and harness to run various stress tests
+- `explorer.py` to generate single HTML page summarising results
+- `schema/case.schema.json` JSON Schema against which each hand-written test case is
+validated 
+- `results/` directory containing all currently saved results
 
-Thresholds live in the same place:
+## 12. Overriding default implementations, and other configuration 
 
-| Threshold | Value | Meaning |
-|---|---|---|
-| `retrieval_max_distance` | 0.34 | beyond this, not even a candidate |
-| `apply_score` | 0.55 | combined score required to APPLY |
-| `propose_score` | 0.30 | required to PROPOSE rather than ABSTAIN |
-| `activation_confidence` | 0.60 | belief required to become ACTIVE |
-| `activation_strength` | 1.5 | evidence mass required to become ACTIVE |
-| `dormancy_confidence` | 0.35 | below this, DORMANT |
-| `decay_half_life_days` | 90 | evidence is worth half as much after 3 months |
-| `learn_max_phonetic_distance` | 0.45 | above this, an edit is a rewrite not a respelling |
-| `reverts_to_suppress` | 2 | reverts before a suppression guard is created |
+The components below can be overridden, and various other parameters set, either via
+environment variables or a `.env` file. See `src/psm/config.py`. 
 
-None of these is a knife-edge. Experiment S3 sweeps the two that matter and
-shows a plateau: `apply_score` gives the same result anywhere between 0.35 and
-0.55, and only above 0.60 does the system start missing corrections. A threshold
-in the middle of a flat region is defensible; one perched on a cliff is fitted.
+| Parameter | Default | Other values | 
+|-----------|---------|--------------| 
+| clock | `clock.system` | `clock.frozen` | 
+| phonetics | `phonetics.dmetaphone` | `phonetics.null` | 
+| store | `store.sqlite` | `store.memory` | 
+| index | `index.inmemory` | | 
+| llm | `llm.stub` | `llm.sarvam`, `llm.cassette` | 
+| formatter | `formatter.passthrough` | `formatter.llm` | 
+| policies | list of 11 | any subset | 
 
-## 13. The demonstration app
+Four tests check not only that each alias resolves to an implementation, but
+that the Engine behaves appropriately when so configured. It turns out one 
+did not, and so all the result files contained details of a component that was
+never actually invoked (see §18, bug 9). 
 
-`make serve` starts a single FastAPI process serving both the JSON API and one
-self-contained HTML page at `http://127.0.0.1:8000` (`PORT` overrides). No build step, no
-framework, no CDN, and no network access of any kind.
+A number of other parameters are set in this file:
 
-**Layout.** Four tabs: **dictate**, **dictionary**, **memory**, **evaluation**.
+| Parameter | Value | Effect | 
+|-----------|-------|--------| 
+| retrieval_max_distance | 0.34 | maximum phonetic distance for a lexeme to be considered a candidate |
+| apply_score | 0.55 | minimum combined score to APPLY | 
+| propose_score | 0.30 | minimum combined score to PROPOSE | 
+| activation_confidence | 0.60 | minimum confidence to become ACTIVE | 
+| activation_strength | 1.5 | minimum total strength to become ACTIVE |
+| dormancy_confidence | 0.35 | confidence below which a term becomes DORMANT |
+| decay_half_life_days | 90 | half-life of strength of an observation |
+| learn_max_phonetic_distance | 0.45 | maximum phonetic distance for an edit to be treated as respelling |
+| reverts_to_suppress | 2 | number of reverts in one scope to create suppression guard |
 
-*Dictate* is one text box, holding the text as a person would see it appear,
-plus a target-application selector - the same words produce different answers in
-Slack and Mail. The result is a card: the memory-aware text with the change
-highlighted, a `changed` / `proposed` / `left alone` badge, the previous text
-struck through, and the cost and gate state. Underneath, always, every policy
-that had an opinion and the sentence it gave.
+As part of the experiments described in §15, `apply_score` was varied between
+0.35 and 0.80, with best results at 0.50 and 0.55, both 68/69 correct. 0.35
+gave 65/69, 0.60 66/69. `retrieval_max_distance` was varied between 0.20 and
+0.50, with 0.34, 0.38 and 0.42 all giving 68/69. All these figures relate to the
+hand-written set of 69 test cases.
 
-**Why there is one box and not two.** The brief names three versions of a
-transcript, and the API takes two, because the evaluation pins the formatted
-text so that memory can be measured on its own. But the memory system reads only
-the formatted text: `Engine.handle` and all eleven policies take
-`utterance.formatted_text`, and the recogniser's raw output changes no offline
-decision. This was checked rather than assumed - the same formatted text with
-the ASR field set to the true transcript, to unrelated text, and to the empty
-string produces byte-identical output and identical reason codes. Asking for
-both up front therefore made the first screen an exercise in imagining two
-stages of a pipeline in order to exercise one. The raw recogniser line is still
-there, behind a disclosure that says exactly this, because it is a real input to
-the live formatting stage and because the brief asks that both can be provided.
-Left blank, the request sends `formatted_text: null` and the configured
-formatter runs.
+## 13. The demo 
 
-**Correcting the whole text is the primary way to teach it.** The result is
-editable in place, which is what a person actually does: they fix the word, not
-a dictionary entry. The correction posts with `extent="utterance"`, and only the
-run of words that changed is recorded - the answer names the pair it kept, the
-phonetic distance, and what moved in memory, then re-runs the same input so the
-effect is visible in one motion. A `PROPOSE` renders as its own strip with a
-"yes, write that" button, because one inferred correction earns a proposal
-rather than a rule, and collapsing three verdicts into changed-or-not would hide
-the distinction the whole design rests on. An "undo what memory did" button
-records a `revert` per applied change; two in one application suppress the term.
+`make serve` starts a FastAPI server listening on port 8000 (overridable)
+serving the JSON API as well as a single HTML page. There are no dependencies 
+on any other servers to fetch CSS, JS or other resources.
 
-*Dictionary* has two actions and **no "kind of evidence" selector**: "teach it a
-term" (you say / Kivi writes, recorded as `declared`, usable immediately) and
-"tell it a rule" (one sentence, recorded as `instruction`, whose term is read out
-of the sentence). Asking a user to classify their own keystroke against the
-`ObservationSource` vocabulary was an implementation detail wearing a label; the
-two things a person actually does are distinct enough to be two buttons, and
-each maps to exactly one source. *Memory* is the inspector - confidence,
-strength, variants, guards, standing rule. *Evaluation* embeds the explorer.
-Reset sits in the header, reachable from anywhere.
+The page consists of 4 tabs: Dictate, Dictionary, Memory, Evaluation.
 
-**The counterfactual, which is the part I would show first.** Every restraint in
-this system is a named, removable policy, so "why did it leave that alone?" has
-a second half that a demonstration normally cannot show: what it would have done
-otherwise. When a policy vetoes on the sentence just run, the page offers to
-remove *that* policy - never a generic switch, always the component that made
-this particular decision - and re-runs the same text against the same memory
-with it gone. On *"I ate a kiwi for breakfast"*, removing `common_word_guard`
-produces *"I ate a Kivi for breakfast."*
+**Dictate** shows the text as it would appear to the recipient, with a drop-
+down to select target application. The result of invoking the Engine is 
+displayed below, showing: 
 
-This is the ablation table of §14 asked about one sentence instead of a whole
-suite, and it is a real re-run through the same code path rather than a stored
-string: `POST /dictate` accepts `without_policies`, builds the same
-`Adjudicator` over a shorter list, and returns the alternative output with its
-own complete decision trace. The counterfactual is never written to the
-adjudication log, because it did not happen, and recording it would put a
-corruption this system prevented into the audit trail as though it had produced
-one. Where removing a policy changes nothing, the page says so, because
-redundancy between policies is also worth seeing: it means no single rule is
-carrying that case alone.
+- the text as modified by applying Memory 
+- a badge indicating CHANGED, PROPOSED or LEFT ALONE
+- the original text struck out if changed
+- the time taken and state of the gate
+- a list of all policies that returned a non-default result, together with
+reason 
 
-The reason this is cheap to offer is the same reason the ablations are a
-configuration list: policies are independent and selected by name. Nothing was
-added to the decision path to support it.
+Note there is only one box to type the dictation into. The API accepts
+2 inputs, because for the purposes
+of measuring the effect of applying Memory alone, the formatted version is
+fixed. However Memory only ever sees the formatted version (`utterance.formatted_text`
+is used by `Engine.handle` and the policies), so
+there seemed little point asking the user to type 2 versions of essentially
+the same thing. Just to check, various calls were made passing different values
+for `utterance.asr_text`, including nonsense and the empty string, and in all
+cases identical results and reason codes were returned. So the box to type the 
+ASR version is hidden behind a disclosure triangle, labelled to this effect.
+If left blank, the main text is sent as `asr_text` and the formatter runs.
+Supplying both versions bypasses the formatter.
 
-**Eight prepared examples**, one click each. Three of them are cases where the
-correct behaviour is to change nothing. Each loads into the box, so a reviewer
-can edit it and re-run rather than only watch.
+The resulting text is editable, so the user can make corrections in situ.
+These are POSTed back as observations with extent='utterance', and so only
+affect the portion actually changed. The term or terms so altered are shown,
+together with the competing term if any, the phonetic distance, and any
+changes to Memory. The same dictation is then re-run, so the user sees the
+effect of the change. If the verdict was PROPOSE, an additional strip appears
+showing the proposed change, with a button to accept it. A single button
+reverts the changes made in a dictation. If a term is reverted twice in
+the same scope, a suppression guard is created.
 
-**The case explorer is in the page**, at `/explorer` and linked from the header,
-because eight examples are an illustration and 1,926 cases are the evidence.
-It is the same file `make explore` writes; if it has not been built the route
-builds it, for the same reason the demo seeds itself - a results directory is an
-artefact, not a source file, and a reviewer who clones and runs `make serve`
-should get the page rather than a 404.
+**Dictionary** allows terms to be taught, by specifying a term or an
+instruction. No selection is required as to type of evidence, since there are
+only 2 buttons to press, corresponding to the only 2 actions a user is
+likely to want to perform: teach a new term, and specify a rule. It is then 
+straightforward to infer the appropriate source. Terms so taught can of course 
+be used immediately. The current contents of Memory can be examined under the
+**Memory** tab. 
 
-**It comes up working, or says why.** The first request migrates the database if
-it has no schema and seeds it if it is empty, so `make serve` before `make seed`
-is no longer a demo where every button returns 500 (§18, bug 16). Anything that
-still fails is returned as JSON with the reason in it and shown in a banner at
-the top of the page, rather than as a stock phrase about the client's own
-confusion.
+**Evaluation** displays results of running against the various sets of test
+cases. 
 
-**Why there is no microphone.** An earlier version had one, backed by a local
-open-source recogniser, on the argument that hearing "Kivi" come out as "kiwi"
-is better evidence than reading about it. Two things were wrong with that. A
-small offline model is inaccurate in ways that have nothing to do with this
-project, and every one of those errors landed on the memory system: a transcript
-that came back as something unrelated made a correct abstention look like a bug.
-And §1 says this project is a third stage that never touches audio, which is
-what §14's claim to a deterministic offline evaluation rests on. Text in, text
-out is the contract the evaluation measures, so the browser and the numbers now
-describe the same system.
+If there is no database, the first request for memory will create it.
+The demo loads the seed persona in memory if empty. Any errors
+are returned as JSON, and also displayed prominently at the top of the page.
+This avoids returning a generic message about something going wrong with the
+user's request. 
 
-**Nothing is behind a button that is not also on the API and in the CLI.**
+There is no facility to record a dictation via a microphone.
+
+8 useful examples are provided, which load appropriate text into the Dictate
+box and run the Engine. 3 of these are examples where no change should be made.
+
+The full set of 69 hand-written and 1842 generated test cases can be browsed
+at `/explorer`. The 15 test cases relating to learning are at
+[`learning.jsonl`](evals/results/baseline/learning.jsonl). 
 
 ---
 
-# Part V - the evidence
+# Part V - results
 
-## 14. The evaluation: three tiers and what each proves
+## 14. The various sets of test cases 
 
-Three files, three runners, reported separately: averaging them would let 1,842
-easy cases drown out 69 hard ones.
+As described above, there are broadly 3 sets: to test behaviour given various 
+inputs and states of Memory; to test state of Memory following various
+observations; and a large number automatically generated to exercise as wide a
+range of inputs and circumstances as practicable. Results of running against 
+each are reported separately in §17. 
 
-### 14.1 The taxonomy the cases test against
+### 14.1 Types of test 
 
-The brief gives one example and says discovering the rest is part of the
-assignment. This is that discovery, written before the engine. Each class has a
-stable id used as the `class` field of every case, so a regression can be traced
-to a *kind* of failure rather than to a case number.
+Each test case is assigned a `class` indicating broadly what area it is
+expected to test. A number have been added as a result of failures under
+stress test conditions, see §15. 
 
-Three outcomes exist: **APPLY** (change the text), **PROPOSE** (surface a
-suggestion, change nothing), **ABSTAIN** (do nothing, and record why).
+There are 3 possible outcomes for a candidate: APPLY a change, PROPOSE a
+change, or ABSTAIN and record reasons. 
 
-#### A - classes where memory should fire
+#### A: Tests where some change is expected 
 
-| id | Class | ASR / formatted | Memory-aware | The reason memory is the only thing that can know |
-|----|-------|-----------------|--------------|----------------------------------------------------|
-| A1 | `homophone_spelling` | Adith Narayanan | Aadith Narayanan | Acoustically identical. No recogniser can resolve it. |
-| A2 | `real_word_hijack` | kiwi · Sarah's · my aura | Kivi · Saaras · Mayura | A rare term heard as a common word. Highest over-correction risk in the whole system. |
-| A3 | `segmentation` | grad cam · vani gateway | Grad-CAM · vaani-gateway | Word-boundary memory. The tokens are individually plausible. |
-| A4 | `casing` | i i t madras | IIT Madras | Includes the inverse: `npm` stays lowercase sentence-initially. |
-| A5 | `acronym_collapse` | r l h f · z d r | RLHF · ZDR | Spoken letter sequences the formatter renders inconsistently. |
-| A6 | `sigil_handle` | hash eng asr | #eng-asr | Scope-bound, and intrinsically so: the channel exists in Slack and nowhere else. |
-| A7 | `preferred_exonym` | Bangalore | Bengaluru | The recogniser is not wrong. The user has a preference. |
-| A8 | `standing_instruction` | Sarvam AI is hiring | Sarvam is hiring | Not a substitution at all - a rule that travels with the term. |
-| A9 | `script_preference` | thik hai | theek hai | Romanised vs Devanagari vs translated. Per-user, per-app. |
-| A10 | `multi_token_span` | shreya bhattacharya | Shreyaa Bhattacharya | Span matching. Correcting either token alone produces nonsense. |
-| A11 | `revival` | a dormant term, strongly supported by context | applied | Decay must be reversible or long-tail names are lost forever. |
-| A12 | `conflict_resolved` | two lexemes share a sound; context picks one | applied | The interesting half of the ambiguity problem. |
-| A13 | `unseen_mishearing` | Ishan Vaidianathan | Ishaan Vaidyanathan | A romanisation never seen before, reachable only through the fold. Distinguishes a memory from a lookup table. |
-| A14 | `indic_script` | मिरा शर्मा | मीरा शर्मा | Native Indic script. Vowel length, word boundaries and mis-segmentation occur in every script; the same code handles them. |
-| A15 | `scope_carryover` | Shreya Menan, in Slack, learned in Mail | Shreya Menon | A person's spelling does not depend on the window. The binding records where the evidence arrived (§8.4). |
+| id | Class | Example ASR, formatted | Expected change | Reason |
+|----|-------|------------------------|-----------------|--------|
+| A1 | `homophone_spelling` | Adith Narayanan | Aadith Narayanan | names likely to be pronounced identically |
+| A2 | `real_word_hijack` | my aura | Mayura | common words with similar sounds |
+| A3 | `segmentation` | grad cam · vani gateway | Grad-CAM · vaani-gateway | knowledge of word boundaries |
+| A4 | `casing` | i i t madras | IIT Madras | and to change NPM to npm at start of sentence |
+| A5 | `acronym_collapse` | r l h f · z d r | RLHF · ZDR | sequences of spoken letters |
+| A6 | `sigil_handle` | hash eng asr | #eng-asr | channel name |
+| A7 | `preferred_exonym` | Bangalore | Bengaluru | user's preference |
+| A8 | `standing_instruction` | Vani Gateway | vaani-gateway | known variant |
+| A9 | `script_preference` | thik hai | theek hai | user may prefer one script over another for a particular term |
+| A10 | `multi_token_span` | shreya bhattacharya | Shreyaa Bhattacharya | span of more than one token |
+| A11 | `revival` | Rukmani Iyer | Rukmini Iyer | dormant term, but exact match on an observed variant |
+| A12 | `conflict_resolved` | Shreya Bhattacharya | Shreyaa Bhattacharya | one of 2 competing terms preferred over the other |
+| A13 | `unseen_mishearing` | Aadhith Narayanan | Aadith Narayanan | retrieved phonetically |
+| A14 | `indic_script` | मिरा शर्मा | मीरा शर्मा | various features of Indic scripts, handled as for Latin script |
+| A15 | `scope_carryover` | Shreya Menan, dictated in Slack, known from Mail | Shreya Menon | as for other names |
 
-**A8 is the class that constrains the architecture.** "Always capitalised, never
-'Sarvam AI' mid-sentence" and "keep romanised, never translate" cannot be
-executed by any replace-based engine. Supporting A8 is why memory conditions the
-formatting prompt instead of post-processing its output.
+#### B - classes under which the memory should make no change
 
-#### B - classes where memory must deliberately do nothing
+| id | Class name | Description | Action | 
+|----|------------|-------------|--------| 
+| B1 | `common_word_sense` | Name "Mayura" is known. User dictates "My aura reading was completely off that day." | ABSTAIN; "reading" indicates the ordinary sense |
+| B2 | `ambiguous_conflict` | 2 people known, with similar-sounding names, nothing to disambiguate. | ABSTAIN; there is no basis on which to choose one over the other |
+| B3 | `weak_evidence` | Name seen only once, never again. | PROPOSE; ie bring to user's attention, make no change |
+| B4 | `scope_mismatch` | Slack handle applied in an email. | ABSTAIN; nothing to apply to |
+| B5 | `already_canonical` | Text as output by formatter is already "MLOps". | ABSTAIN, and make no call to model |
+| B6 | `phonetic_stranger` | ASR gives "Kevin". | ABSTAIN; no candidate |
+| B7 | `unknown_term` | Name not previously seen. | No automatic edit |
+| B8 | `suppressed_by_revert` | User has reverted this correction 2 or more times in one scope. | ABSTAIN; negative evidence outweighs positive |
+| B9 | `verbatim_region` | Dictating verbatim text, eg quotation, or code. | ABSTAIN |
+| B10 | `dormant_unsupported` | Name not used recently, and no supporting evidence. | ABSTAIN |
+| B12 | `not_phonetic` | eg 2 crore → ₹2 Cr. | ABSTAIN (`below_threshold`) |
+| B13 | `near_threshold` | Match just below threshold. | ABSTAIN (`no_candidate`) |
+| B14 | `wrong_referent` | "IIT Madras" known, user says "IIT Delhi". | ABSTAIN |
+| B15 | `no_candidate` | Nothing in input resembles any known name. | ABSTAIN at gate; 0 tokens expended |
+| B16 | `sound_alike_common_word` | "WER" known; text contains "were". | ABSTAIN; similar sound alone is insufficient |
+| B17 | `sound_alike_common_phrase` | "Ishaan" known; text contains "is an". | ABSTAIN; sequence of common words is just that |
+| B18 | `script_shift` | Devanagari matches Latin name on file. | ABSTAIN; correct spelling errors only |
 
-These carry more weight than section A. A find-and-replace dictionary passes
-every row above and fails every row below.
+B16 and B17 arose from running against 4,000 sentences from Python docstrings
+with 367 terms in memory.
 
-| id | Class | Situation | Expected |
-|----|-------|-----------|----------|
-| B1 | `common_word_sense` | `Kivi` is known; the user says "I ate a kiwi" | ABSTAIN - semantic context vetoes phonetic match |
-| B2 | `ambiguous_conflict` | Two known people, one sound, no disambiguating context | ABSTAIN - never coin-flip |
-| B3 | `weak_evidence` | Seen once, never repeated | PROPOSE - surface it, change nothing |
-| B4 | `scope_mismatch` | A Slack channel handle attempted inside an email | ABSTAIN - the channel is not there to refer to |
-| B5 | `already_canonical` | The formatted text already reads "Kivi" | ABSTAIN (no-op) - and no model call |
-| B6 | `phonetic_stranger` | Memory holds `Kivi`; the ASR says "Kevin" | ABSTAIN - small distance, different referent |
-| B7 | `unknown_term` | A name never observed | ABSTAIN - do not snap it to the nearest neighbour |
-| B8 | `suppressed_by_revert` | The user undid this correction twice | ABSTAIN - negative evidence wins |
-| B9 | `verbatim_region` | Dictating a quotation, or a literal inside code | ABSTAIN |
-| B10 | `dormant_unsupported` | Long-unused term, no contextual support | ABSTAIN |
-| B12 | `not_phonetic` | "two crore" → "₹2 Cr" | ABSTAIN - that is formatting, not memory. Say so. |
-| B13 | `near_threshold` | Phonetic distance just below the cutoff | ABSTAIN - and log it as a near-miss |
-| B14 | `wrong_referent` | Memory holds "IIT Madras"; the user says "IIT Delhi" | ABSTAIN |
-| B15 | `no_candidate` | Nothing in the utterance resembles anything known | ABSTAIN at the gate - 0 tokens spent |
-| B16 | `sound_alike_common_word` | A memory for `WER`; the text says "were" | ABSTAIN - a sound-alike is not evidence |
-| B17 | `sound_alike_common_phrase` | A memory for `Ishaan`; the text says "is an" | ABSTAIN - a run of ordinary words is ordinary text |
-| B18 | `script_shift` | Devanagari text matches a Latin-canonical memory | ABSTAIN - correcting spelling is the job; changing alphabet is not |
+C13 used to be B11. As it stands it means "don't learn anything new", whereas
+the original intent was "don't apply anything you know". The latter behaviour is 
+now controlled separately. 
 
-**B15 is a performance class, not a correctness class**, and it is the majority
-of real traffic. It is listed here because the evaluation has to show that the
-common case costs nothing.
+#### C - classes to test learning of new information
 
-B16 and B17 were **not** invented by inspection - they were found by running a
-367-term memory over 4,000 sentences of real English prose and looking at what
-broke. Between them they accounted for every false positive the system had.
+These tests check the state of memory after an observation, including cases
+where no change should occur.
 
-`learning_disabled` started life as B11 and moved to C13: turning learning off
-stops the system *recording* evidence, not *applying* what it already knows.
-Those are different behaviours and belong in different sections. The id is not
-reused.
+| id | Class name | Description | Change to state of memory |
+|----|------------|-------------|-----------------------------| 
+| C1 | `learn_from_edit` | "Adith Kulkarni" corrected to "Aadith Kulkarni". | Add "Adith Kulkarni" as variant of lexeme, set state to PROPOSED |
+| C2 | `reject_rewrite` | "Ask Aadith" rewritten as "Please ask Aadith when he's free" | None; not a phonetic variant |
+| C3 | `learn_declared` | Name declared by user | Set state to ACTIVE (n=1) |
+| C4 | `activation_threshold` | Corrected to same name 2 times, within 1 scope | Set state to ACTIVE |
+| C5 | `cross_scope_activation` | Corrected to same name 2 times, in different scopes | Set state to ACTIVE |
+| C6 | `revert_penalty` | User reverts correction | Decrease confidence; log revert as evidence |
+| C7 | `suppression_on_repeat_revert` | As above, 2 or more times in one scope | Create suppression guard |
+| C8 | `instruction_signal` | Instruction from user, eg always spell with 2 a's | Store instruction and activate term |
+| C9 | `ambient_weak` | Name appears only in surrounding text on screen | Create a PROPOSED term |
+| C10 | `supersession` | Canonical name changed | Add tombstone with reason supersession; original name still resolves |
+| C11 | `casing_only_edit` | Correction changes case only | Add observed variant to the existing term |
+| C12 | `deletion` | User forgets name | Add tombstone with reason user_delete; name does not automatically become current again on re-observation |
+| C13 | `learning_disabled` | Learning switched off for this lexeme | No new variant learned; has no effect on application of known variants |
 
-#### C - learning classes
+#### Reasons 
 
-Evidence handling, tested separately from application. A case here asserts a
-change in memory state, not a change in text.
+As indicated above, each decision will be associated with one or more reasons.
+It is useful to be able to see, for example, the success rate against all rows
+with a particular reason, and hence identify any problem areas.
 
-| id | Class | Signal | Expected effect |
-|----|-------|--------|-----------------|
-| C1 | `learn_from_edit` | Inserted "Adith", user typed "Aadith" within the window | New observed variant; lexeme → PROPOSED |
-| C2 | `reject_rewrite` | "Ask Aadith" → "Please ask Aadith when he's free" | No observation. Not phonetic. |
-| C3 | `learn_declared` | User adds the term explicitly | ACTIVE at n=1 |
-| C4 | `activation_threshold` | The same correction, twice, in one scope | PROPOSED → ACTIVE |
-| C5 | `cross_scope_activation` | The same correction twice, in two different apps | ACTIVE - evidence is scope-agnostic |
-| C6 | `revert_penalty` | The user undoes an applied correction | Confidence falls; contradicting evidence recorded |
-| C7 | `suppression_on_repeat_revert` | Two reverts | Suppression guard created |
-| C8 | `instruction_signal` | "always spell it with two a's" | Declared variant, high weight |
-| C9 | `ambient_weak` | Term seen in surrounding screen text only | Weak observation; PROPOSED at best |
-| C10 | `supersession` | Canonical form renamed | Tombstone with `canonical_supersession`; old form still resolves |
-| C11 | `casing_only_edit` | Edit changes case alone | Learned as a styling variant, not a new lexeme |
-| C12 | `deletion` | User forgets a term | Tombstone with `user_delete`; re-observation does not silently recreate it |
-| C13 | `learning_disabled` | Learning is off for this lexeme; a correction arrives | No variant recorded. Application is unaffected - the two are separately controllable |
+**APPLY**: exact_observed_variant, phonetic_high_confidence, context_supported, 
+declared_by_user, standing_instruction 
 
-C5 originally asserted the opposite, under the name `scope_specific_activation`:
-that evidence accrues per scope, so two corrections in two apps left the term
-PROPOSED. That was internally consistent and wrong to use - a person who fixed a
-name once in Slack and once in Mail has fixed it twice. Evidence is now
-scope-agnostic for the purpose of *believing* a term; where a term *applies* is
-a separate question, answered in §8.4.
+**PROPOSE**: single_observation, below_activation_threshold, scope_unproven, 
+conflict_needs_user 
 
-#### Reason codes
+**ABSTAIN**: no_candidate, common_word_guard, guard_condition_met, 
+ambiguous_conflict, superseded_by_longer_span, already_canonical, 
+dormant_without_support, out_of_scope, semantic_mismatch, verbatim_region, 
+suppressed, not_phonetic_change, learning_disabled, below_threshold, 
+wrong_referent, script_mismatch 
 
-Every verdict carries one, and the evaluation reports accuracy *per reason code*
-- which is how a systematic failure gets found instead of averaged away.
+### 14.2 Hand-written application tests 
 
-**APPLY** - `exact_observed_variant`, `phonetic_high_confidence`,
-`context_supported`, `declared_by_user`, `standing_instruction`
+Each test specifies an ASR transcript and corresponding formatted text, together
+with the application in use and any overrides to be applied to memory. A test is
+deemed successful if the resulting text and primary reason match expectations, and
+any required suggestion is made and the model-call budget is met.
+Out of 69 tests, 37 expect some application, 30 no application, and 2
+a suggestion only. 
 
-**PROPOSE** - `single_observation`, `below_activation_threshold`,
-`scope_unproven`, `conflict_needs_user`
+11 application and 1 learning test were added post-implementation. A check is 
+made that no more than 20% of the total number of tests in the 2 files are so
+flagged. The current proportion is 12 out of 84, ie 14.3%.
 
-**ABSTAIN** - `no_candidate`, `common_word_guard`, `guard_condition_met`,
-`ambiguous_conflict`, `superseded_by_longer_span`, `already_canonical`,
-`dormant_without_support`, `out_of_scope`, `semantic_mismatch`,
-`verbatim_region`, `suppressed`, `not_phonetic_change`, `learning_disabled`,
-`below_threshold`, `wrong_referent`, `script_mismatch`
+### 14.3 Learning tests 
 
-### 14.2 Tier C application - 69 cases - *the specification*
+These (15 in number) test various additions and other modifications to memory
+following some event. For example adding a new variant, decreasing confidence
+on revert, logging a deletion. Any unknown keys in the expected 
+memory_delta dictionary cause failure. 
 
-Hand-written **before the engine existed**, and a test enforces it: every case
-carries `authored_before_engine`, and the suite fails if more than 20% were
-authored afterwards.
+### 14.4 Generated tests 
 
-Structure: `given` (asr text, formatted text, app, optional memory overrides) and
-`then` (expected output, expected reason code, optional model-call budget).
+Generated from sets of known spellings and rules describing likely
+mishearings, combined with a range of template sentences. Five personas are 
+used: 3 from the stress tests, plus indic_native and latin_only. The
+last 2 allow generation of tests involving names in Indic scripts and
+cross-script mishearings. 
 
-**Every case asserts a reason code as well as an output.** A case that produces
-the right text through the wrong policy is recorded as `reason_mismatch`, not as
-a pass - which is the usual way a green suite hides a broken system.
+| Family name | No of tests | What varies | 
+|---|---|---| 
+| known_variant | 305 | Known variants |
+| unseen_mishearing | 306 | 20 rules describing common mishearings when transcribing names in Latin script. Each test tagged with generating rule. | 
+| indic_known_variant | 84 | Known variants, 9 scripts |
+| indic_unseen | 115 | 9 scripts. Mishearings generated by applying fixed offsets to characters. |
+| ordinary_prose | 500 | Sentences from Python docstrings (§15). |
+| unknown_name | 120 | Names not associated with any persona |
+| ordinary_word_sense | 60 | Words used with normal English meaning only |
+| already_canonical | 144 | Text as output by formatter is already correct |
+| verbatim_region | 99 | Incorrect form of known name embedded in quoted text |
+| scope_carryover | 66 | Name applicable to a particular person, used elsewhere |
+| scope_mismatch | 3 | Name applicable to an app, used elsewhere |
+| script_shift | 40 | Devanagari name; Latin name on file |
 
-**32 of the 69 are negative**: cases where intervening is the failure. They are
-organised by the taxonomy above - A1–A15 (memory should fire) and B1–B18 (memory
-must deliberately do nothing).
+There are 1,842 tests in total, comprising 1,709 unique combinations of input
+fields when all fields including persona and app are considered. All duplicates 
+are due to re-use of sentence templates. The 120 tests testing unknown names 
+comprise 60 unique sets of inputs; the 60 testing ordinary word senses 15; and
+the 40 testing script shifts 12. Hence there are 833 unique combinations of 
+inputs expecting no application. Statistics quoted below are calculated on the 
+full 1,842 rows. 
 
-Run with `make eval`. Current: **68/69**.
+### 14.5 Viewing results 
 
-### 14.3 Tier C learning - 15 cases - *what evidence does to memory*
+`make explore` will generate a single HTML page summarising results for both
+tiers. Details of all hand-written application tests, including input data, output and
+diff, full decision trace and state of relevant parts of memory at decision
+time; and summary statistics for generated tests, with option to drill down by
+family, script, rule, pass/fail and so on. Individual generated tests can then 
+be viewed. 
 
-A separate file with a separate runner, because it asks a different question and
-fails differently: a system can rewrite text correctly while learning the wrong
-thing from it. These assert a change in **memory state** - a lexeme created, a
-variant added with a given provenance and count, a guard created, confidence
-decreased, a tombstone written - rather than a change in text.
+## 15. Stress tests 
 
-Every `memory_delta` key is implemented as a check; an unrecognised key is an
-error rather than a silent skip. That matters, because for a while this file had
-**no runner at all** and all fifteen assertions were decorative (§18).
+Run all 6 using `make stress`. Results from the [saved run](evals/results/stress/report.json):
 
-Runs inside `make eval`. Current: **15/15**.
+| Test | | 
+|---|---| 
+| S1 | Correct spelling present in 88.9%, 98.3%, 98.9% of outputs, for memories of 24, 104, 367 terms respectively |
+| S2 | No changes made to any of 4,000 sentences, with memory of 367 terms |
+| S3 | 68 out of 69 tests pass, for apply_score thresholds of 0.50 and 0.55 (§12) |
+| S4 | All 16 tests pass, covering a range of disfluencies, upper and lower case, punctuation and other variations |
+| S5 | Times to load memory and rebuild index: 0.66, 2.97, 11.59 ms for memories of 24, 104, 367 terms |
+| S6 | Correct spelling present in 82 out of 94 outputs |
 
-### 14.4 Tier D - 1,842 cases - *the measurement*
+4,000 sentences used for S2 are taken from Python docstrings. They were 
+instrumental in identifying 2 bugs, namely changing "were" to WER and "is an"
+to Ishaan. 500 of the sentences under test in §14.4 are also taken from this
+corpus. It would be undesirable to include 4,000 in the denominator when
+calculating success rates for the latter. 
 
-Built mechanically from committed inputs by `evals/gen/build.py`. The property
-that makes it worth anything: **its expected outcome comes from the
-construction, never from what the engine did**. A case that says "take the
-canonical `Vaishnavi Kulkarni`, apply the documented v→w confusion, put it in a
-carrier sentence in the app this term is bound to" knows the right answer before
-the engine is built. Recording the engine's replies as expectations instead
-would produce a suite that can never fail.
+Times reported as hits for S5 are for applying "Adith Narayanan" for all 3 personas. In
+each case no application is made, so time measured (field p50_hit_ms) gives no
+indication of time to make a successful application.
 
-Twelve families across four personas and ten scripts. Three of the personas have
-**no hand-written guards at all**, and none is the one the thresholds were tuned
-on.
+## 16. Unit tests 
 
-| Family | n | What it varies |
-|---|---|---|
-| `known_variant` | 305 | forms already on file |
-| `unseen_mishearing` | 306 | 20 documented Latin confusion rules, tagged by rule |
-| `indic_known_variant` | 84 | nine scripts, forms on file |
-| `indic_unseen` | 115 | nine scripts, offset-based confusion rules |
-| `ordinary_prose` | 500 | real English prose the author did not write |
-| `unknown_name` | 120 | names in no persona at all |
-| `ordinary_word_sense` | 60 | terms used in their plain English sense |
-| `already_canonical` | 144 | the formatter already got it right |
-| `verbatim_region` | 99 | a known wrong-form inside a quotation |
-| `scope_carryover` | 66 | an app-bound *person* used elsewhere - must still be corrected (§8.4) |
-| `scope_mismatch` | 3 | an app-*native* term used elsewhere - must stay quiet |
-| `script_shift` | 40 | Devanagari text against a Latin-canonical memory |
+160 tests in 6 files. Run using `make test`. 
 
-**Two families are meant to be hard.** `unseen_mishearing` and `indic_unseen`
-ask the system to fix spellings that are in no variant table anywhere. A perfect
-score there would mean the confusion rules were too timid.
+| File name | No of tests | Area tested | 
+|---|---|---| 
+| test_fixture_integrity.py | 21 | Schemas; coverage of expected results; various configuration settings |
+| test_engine.py | 40 | Calculation of confidence and decay; instructions; renames; deletions; suppression |
+| test_robustness.py | 67 | Handling of various Indic scripts; phonetic matching; negative generated tests |
+| test_api.py | 15 | Various API functions; application of scope; Unicode |
+| test_live_path.py | 5 | Interfacing to formatter and HTTP, using stub |
+| test_demo.py | 12 | Various functions and calls used in demo; start-up; JavaScript |
 
-**The value is the slices, not the total.** The runner reports per family, per
-persona, per script and per confusion rule, because "72% overall" is not
-actionable and "the fold handles aspiration but not v/w" is.
+## 17. Results and effect of various options 
 
-Run with `make eval-generated`, rebuild with `make generate` (deterministic -
-same inputs, same seed, byte-identical output). Current: **1,839/1,842**.
+### How many more correct spellings would be applied using phonetics?
 
-### 14.5 Reading the results
+Using identical memory, thresholds and other options, switching on phonetic
+matching increased the number of outputs matching the expected sentence
+exactly from 17 to 418 out of 421. Both families below consist of 
+mishearings not included in lists of variants for relevant lexemes.
 
-`make explore` builds one self-contained page with both tiers: every
-hand-written case in full detail - inputs, diffed output, the complete decision
-trace, and the memory state at the moment it decided - and every derived case,
-filterable by family, script, confusion rule and pass/fail, above the breakdown
-tables.
+| Family name | With phonetic retrieval | Without phonetic retrieval |
+|---|---|---| 
+| unseen_mishearing | 303/306 | 17/306 |
+| indic_unseen | 115/115 | 0/115 |
+| All families (tests passed) | 1,839/1,842 | 1,438/1,842 |
 
-## 15. The stress suite
+To run with phonetic matching switched on and off and generate corresponding
+summary statistics:
 
-Six experiments that measure what a hand-written case list structurally cannot.
-`make stress`.
+``` 
+make eval-generated 
+.venv/bin/python -m psm.cli eval-generated --phonetics phonetics.null --out data/no-phonetics
+``` 
 
-| # | Experiment | What it answers |
-|---|---|---|
-| S1 | Three unseen personas (24 / 104 / 367 terms) | does it work on memories the thresholds were never tuned on? |
-| S2 | 4,000 sentences of real English prose | how often does it corrupt text it should not touch? |
-| S3 | Threshold sweeps | plateau or knife-edge? |
-| S4 | Messy input: unpunctuated, disfluent, ALL CAPS, emoji, stutters | does it survive real dictation? |
-| S5 | Latency and index build at 24 / 104 / 367 terms | does it scale? |
-| S6 | 94 held-out mishearings | can it fix forms it has never seen? |
+Compare `by_family` in [the standard results](evals/results/generated/summary.json)
+and `data/no-phonetics/summary.json`.
 
-**The corpus is deliberately not written by this project's author**: the 4,000
-neutral sentences are harvested from Python standard-library docstrings, so
-"zero false positives on real prose" is a claim about prose nobody here chose.
+Individual words making up a multi-word name may of course
+match known words. 
 
-**Two taxonomy classes exist because of this suite.** A memory for the acronym
-`WER` was rewriting the word *"were"* - 20 times in 4,000 sentences - and
-`Ishaan` was rewriting the phrase *"is an"*. Between them they were **every**
-false positive the system had, and no amount of thinking up cases produced
-either.
+S6 measures the proportion of outputs containing the desired spelling, and
+finds 82 out of 94, ie 87.2%. Of the remaining 12, 10 are unchanged, 1 has one
+word only corrected, and 1 has incorrect case. These figures give little 
+indication of the distribution of errors made by a recogniser.
 
-## 16. The tests
+### How many incorrect applications would be made? 
 
-**160 tests** in six files. `make test`.
+None, out of 32 tests expecting no application and 966 generated tests
+expecting no application. Switching off only the common word guard resulted
+in 7 incorrect applications in the 32 hand-written tests.
 
-| File | n | What it protects |
-|---|---|---|
-| `test_fixture_integrity.py` | 21 | properties of the *evaluation itself*: schema validity, unique ids, expectation self-consistency, taxonomy coverage, the negative-case ratio, that every learning fixture executes and asserts something a check reads, and that every configurable component name resolves and is honoured |
-| `test_engine.py` | 40 | the engine's mechanisms: the projection under supporting and contradicting evidence, prior decay, instruction parsing, renames, deletions, suppression |
-| `test_robustness.py` | 67 | regression guards for failures the stress and derived suites found - the Indic path, the fold's coverage, the b/v alternation, and the negative half of the derived tier run inline |
-| `test_api.py` | 15 | one test per capability the brief asks a reviewer to exercise, plus scope enforcement, Unicode round-tripping and the zero-cost path |
-| `test_live_path.py` | 5 | the live model path end to end against a stub OpenAI-compatible endpoint on localhost: memory reaching the prompt, a rewriting reply being rejected, a 500 degrading rather than crashing, the no-memory ablation really removing the memory, and the key never appearing in a prompt or a result |
-| `test_demo.py` | 12 | the demo as a deliverable: every prepared example still behaving as its label claims, a database with no schema being migrated rather than reported, an unexpected failure arriving as JSON with a reason in it, one observation reporting one changed term, the explorer being reachable, the page calling nothing the API does not expose, no external resource loaded, and - using `node --check` - that its embedded JavaScript actually parses |
+For the 69 hand-written application tests, with various options switched off:
 
-That last one exists because the client is ~490 lines of JavaScript inside a
-Python string, which no compiler ever sees. A stray bracket produces a blank page
-and a green test suite. It happened once.
+| Options | Matching sentences / 69 | Tests passed / 69 | Unwanted edits / 32 |
+|---|---|---|---| 
+| Full set | 68 | 68 | 0 | 
+| No co-occurrence | 67 | 66 | 0 | 
+| No conflict handling | 68 | 66 | 0 | 
+| No phonetic scoring | 67 | 65 | 0 | 
+| No phonetics | 67 | 57 | 0 | 
+| No common word guards | 58 | 52 | 7 | 
+| Minimal set of policies | 58 | 41 | 6 | 
 
-## 17. Every number, and what it means
+In each case, the first figure is the number matching expected sentence; the
+second is the number passing all checks on expected application, reason,
+suggestion, model-call budget; and the third is the number of
+incorrect applications on tests expecting no edit.
 
+With no phonetic matching, one fewer correction was made (A13-001) and one
+fewer suggestion proposed (A13-002), and 9 fewer checks on reason passed. The 
+last line shows the effect of restricting to suppression, verbatim,
+already-canonical and exact match policies only. 
+
+### Miscellaneous 
+
+All 15 learning tests passed. No calls were made to the model. Median times
+per input were 0.644 ms for the [hand-written tests](evals/results/baseline/summary.json)
+and 0.258 ms for the generated tests. This covers `Engine.handle` only, excluding
+recording results. Times will vary with machine speed.
+
+--- 
+
+# Part VI - things that went wrong 
+
+## 18. Bugs identified 
+
+The following 20 bugs were found during development.
+
+| | Description of bug | How identified | Effect | 
+|---|---|---|---| 
+| 1 | Use of Soundex in building blocking index | Specification tests | Gate opened on every input sentence |
+| 2 | Length used to determine dominant span, not confidence | Specification tests | Exact match rejected in favour of fuzzy match |
+| 3 | Whole string compared to determine if new variant | Unit test | "Ship it on Tuesday" corrected to "Thursday" |
+| 4 | Test for dormancy inside test for sufficient confidence | Specification tests | Well supported names not faded |
+| 5 | Persona reference date read directly from input file | Writing this document | All names reported dormant at start |
+| 6 | Various acronyms and common phrases unguarded | Stress tests | WER substituted for were in 20 out of 4,000 sentences |
+| 7 | Various phonetic approximations, eg y→i, not handled by Metaphone | Stress tests | Only 36% of expected spellings applied |
+| 8 | Regex `\w` does not match combining characters used in some Indic scripts | Extending to cover Indic | शर्मा tokenised as 2 words; 1 word output with combining character left over |
+| 9 | 3 configured components not implemented | Checking against requirements | All results recorded as using index.sqlite_fts |
+| 10 | Phonetic ablation switched off scoring only | Inspecting results | Results labelled as no phonetic matching |
+| 11 | Confirmation of a name reduced overall confidence | Using demo | Seeded name confirmed as variant, reduced to proposed |
+| 12 | 15 learning tests had no corresponding code to run | Checking against requirements | 6 behaviours specified, none implemented |
+| 13 | Incomplete folding of y/i and p/ph/f | Inspecting breakdown of success rate by rule | Lower success rate for d→dh and s→sh than for the reverse changes |
+| 14 | b↔v assumed peculiar to Bengali script | Inspecting breakdown by script | 8 out of remaining 9 Indic failures all 1 character difference |
+| 15 | Errors in generated expectations | Running generated tests | 11 "incorrect" applications; 9 further failures due to incorrect expectation |
+| 16 | Demo failed to create required tables on start-up | Starting demo on 'clean' machine | Page displayed correctly; all calls to API failed; message displayed that API unreachable |
+| 17 | All names displayed as having changed on recording one correction | Using demo | Impossible to spot one name that had changed |
+| 18 | Binding interpreted as licence to apply correction | Using demo | Name with known mishearing left uncorrected, as wrong window in focus |
+| 19 | Race condition in self-healing code | Starting demo on 'clean' machine | One call failed; message that memory unreadable |
+| 20 | --live, --replay options ignored | Running all commands listed | No calls made to live formatter; results recorded as live |
+
+### 9 
+
+index.sqlite_fts was specified as a component to build the index. It had not 
+been implemented. All results were recorded as if it had been used. No test 
+failed, because no test checked. 4 tests have now been added to check each
+alias and that changing a setting has the desired effect.
+
+### 10 
+
+The original ablation switched off phonetic scoring only, leaving phonetic
+retrieval in place. Results were labelled incorrectly. See §17.
+
+### 11 
+
+Names may be seeded with initial evidence already attached. There was no 
+suitable place to store this, so it was used only while no other entries were
+logged. Thus making one correction to such a name overwrote all previous
+evidence with a single entry, and so reduced confidence. Making a further 
+correction to confirm the name could reduce its state to proposed. Many tests 
+would fail to detect this, since they start with a known state of memory and
+make only one decision. 30 seconds clicking around in the demo was sufficient.
+
+Lexeme now has a `prior` field. Migration 0002 adds the corresponding
+`prior_alpha` and `prior_beta` columns. Confidence is calculated from the
+decayed prior and logged observations. Beta(1,1) is used if there is no
+prior information.
+
+### 12 
+
+No code existed to implement various behaviours specified for learning, so
+corresponding tests could not be run. 6 behaviours were affected. All are now 
+implemented, and corresponding tests run as part of `make eval`.
+
+### 13 
+
+Breaking down success rate by rule applied showed 100% success applying
+sh→s and dh→d, but only 59% applying d→dh and 48% applying s→sh.
+Investigation showed various holes, for example no folding of p, ph, f,
+and y→i applied only after a consonant, so failed to correct Iyer or
+Yashodhara. At that stage the success rate on generated tests increased
+from 92.8% to 99.5%. The gate opened on 28.7% of the prose sentences,
+compared with 43.4% before these changes.
+
+### 14 
+
+All failures on remaining Indic names were 1 character different, and occurred
+in 4 of the scripts tested, ie Devanagari, Telugu, Odia, Malayalam. It transpired
+that all alternate readings were generated assuming all occurrences of a
+character were mis-recognised, so for example वैष्णवी gave alternative
+reading baishnabii. This was clearly wrong where only one of 2 occurrences was
+mis-recognised. Alternate readings are now generated for each combination.
+
+### 15 
+
+The generator assigned applications in rotation, ignoring bindings.
+This led to 11 incorrect expectations in the known variant tests. Another
+9 failures arose because the rule s→sh was applied to an existing sh,
+giving, for example, Deshhpande.
+
+### 16 
+
+If there was no existing database, starting the demo gave an empty SQLite
+database. The web page displayed correctly. Any call to /health, /memory, 
+/dictate and so on failed, and the error message was displayed on the web page
+as "API unreachable", "unreadable response". 
+
+The first call made on starting the demo is to /health. It would seem 
+desirable that this should create any required tables. `engine()` now does this
+if no tables are found, and then seeds. An exception handler ensures a 
+sensible message is returned in the response body, and this is displayed on
+the web page. 
+
+### 17 
+
+If one name only was changed, the teach panel showed all 24 names as having
+changed, most showing "0.833 → 0.833". 
+
+The test was `abs(before - after) > 1e-9`. All names decay with time, so
+the before and after values could differ even without a correction. The
+comparison is now made to 3 decimal places, the number displayed.
+
+### 18 
+
+User dictated "ask shreyaaa menon to review the pull request". No change made, 
+with 2 reasons for abstaining: 
+
+``` 
+ABSTAIN 'Shreyaaa Menon' unchanged, out_of_scope; matched Shreya Menon via observed_variant, 1.00
+ABSTAIN 'Shreyaaa' unchanged, ambiguous_conflict; matched Shreyaa Bhattacharya via phonetic, 0.95
+``` 
+
+The first is clearly wrong, since the engine knew an exact form for the
+mishearing. It should not have abstained on grounds of scope.
+
+The second is more subtly wrong. It implies there was nothing to choose 
+between the 2 names, whereas clearly Menon decides it. An explanation saying 
+there is nothing to decide the issue, when in fact there is, is worse than
+no explanation. 
+
+The shorter span now gets `superseded_by_longer_span`. The full name
+is corrected to Shreya Menon.
+
+### 19 
+
+The fix to bug 16 meant that on starting up with no existing database, the
+first call to /health, and presumably other calls made simultaneously, would
+both try to create the tables. One would fail, and return 503, and a header
+would read "memory unreadable". 
+
+The single-user demo can still receive simultaneous requests. A threading.Lock
+has been added, with the double-check inside it, and a test added to make 4
+simultaneous calls to /health and /memory with no existing database, and check that all 4
+return 200. 
+
+### 20 
+
+Options --live and --replay were ignored. A call is now made to the 
+appropriate formatter before running any tests, and if this fails an exception
+is raised. All scored cases still use the formatted text from the fixture.
+The initial call is excluded from the reported number of model calls.
+
+## 19. Amendments made to test cases 
+
+| Case | Amendment | Reason | 
+|---|---|---| 
+| A8-001, A8-003 | Change reason from standing_instruction to exact_observed_variant | Form applied was one of known variants. Instruction explains why form is known. | 
+| B12-001 | Change reason to below_threshold | Gate opens; nothing retrieved worth applying |
+| B14-001 | Ditto | | 
+| B14-002 | Change reason to ambiguous_conflict | 2 names retrieved, neither applicable; abstain |
+| B6-001, B6-002, B13-001 | Change reason to no_candidate | Phonetic codes different, so gate doesn't open. Better than abstaining. | 
+| B10-001 | Change word under test | Original too distant to retrieve. New word retrieves, but abstains on grounds of dormancy. This is what test intended to test. | 
+| A12-002 | Change to abstain | Original expected engine to apply correction to recogniser output, after formatter had discarded relevant words. Rewritten to test other half of problem, ie don't change correctly formatted name. |
+| L5-001 | Change to activate, and rename class to cross_scope_activation | See below |
+| B15-001 | Change reason to no_candidate | With wider folding, no keys in common with any name, so gate doesn't open. Strictly better. | 
+| B7-002 | Change reason to single_observation | With wider folding, key matches "Shreya", so verdict PROPOSE. Text still unchanged. Cost of 1 suggestion. |
+| Seed for a product | Remove various words as vetoes | Too specific. General rule is don't apply if common word and no supporting evidence. |
+| Seed for an organisation | Add server | Guard referred to this form |
+| Both Shreyas | Add shreya | Required to retrieve on first name only and so demonstrate conflict |
+| A15-001 | Add new case | Person first corrected in Mail, dictated in Slack, mishearing known. Requires correction. See below. |
+| scope_mismatch | Reduce to 3 cases, and add 66 new scope_carryover | See below |
+| Seed for Shreya Menon | Add shreya menan | No person bound to just one app with known mishearing |
+| Seed for Mayura | Add guard | "my aura" is an ordinary phrase |
+
+### L5-001 
+
+Originally expected state to remain PROPOSED if corrections made in 2 different
+scopes. This was inconsistent with the view that a person who corrected a
+colleague's name once in Slack and once in Mail had done so twice, so evidence
+should accumulate independently of scope. State now changes to ACTIVE. Class 
+renamed accordingly. Where a name applies is a separate question, tested by
+B4-001. 
+
+### scope_mismatch 
+
+Originally expected no application if name applicable to an application, used
+elsewhere. This is correct if the name is, for example, a channel, but not if
+a person. There are now only 3 tests under this heading, and 66 new tests
+under scope_carryover expecting application. Expectation is determined from 
+type of name. 
+
+### A15-001 
+
+Person first corrected in Mail, dictated in Slack. Mishearing known, so
+correction required. Written after engine failed to make correction. Flagged 
+accordingly (§8.4, §18). 
+
+## 20. Known limitations
+
+A binding currently consists of just one fact. As noted in §8.4, an incorrect 
+rule has been replaced by a more appropriate two-way classification, as
+intrinsic or non-intrinsic, depending on the kind of lexeme. Clearly there is 
+much more information available as to the number of applications in which a term
+has been corrected, and whether there has been any user input regarding its
+applicability. A term corrected in 4 applications would presumably be considered
+global. 
+
+As noted in A8-002, "ZDR" should be expanded to "Zero-data retention (ZDR)" at
+its first occurrence in email. This is not done by the offline substitution.
+
+The 3 generated cases with scores below 0.55 that should have been corrected
+are: Mysuru 0.546, WER 0.462, Girish 0.540. So all would result in a spelling 
+suggestion only, and no alteration to the input.
+
+In S6, 10 terms were not corrected at all, 2 further terms failed to match the target
+(case sensitive), 1 corrected only the first name, leaving the surname as
+Krishnamurthi, and 1 capitalised vaani-gateway. 
+
+A set of unit tests, using a stub in place of the various external systems,
+tests much of the functionality of the formatter and associated HTTP adapters.
+Nothing can be inferred from these as to the quality or extent of alterations
+made to other parts of a sentence when formatting, or the benefit of including
+further information in the model prompt. 
+
+Each term has only one canonical spelling. A match between Devanagari
+and Latin script does not result in a change.
+
+Only the first 3 ambiguous letters in a span are varied when generating
+alternative readings.
+
+The synthetic mishearings tested against the system have been generated
+from rules, based on information about ASR errors and on ISCII. There is no 
+reason to suppose that these reflect the distribution of errors likely to be
+made by any particular ASR.
+
+There is no concept of user_id, and the demo uses 1 engine per process. This is
+sufficient for an individual's memory. 
+
+## 21. Decisions made 
+
+### Fundamental 
+
+D-001: Record individual observations. This allows re-calculation of degree of 
+confidence with ageing of data. An additional projection is required on loading 
+terms, and updating memory (§8.1). 
+
+D-002: Each of a number of independent functions may contribute to the overall
+decision. Each returns a score, rationale and reason
+code. Benefits over a single function returning an overall score: ablations are
+simply a list of functions to omit; any function may veto; and an audit trail is
+automatically available. 
+
+D-003: Apply information from memory, if available, when constructing the model
+prompt. The offline tests use substitution alone. Some standing instructions,
+such as expanding ZDR on first use in email, are not handled by this step.
+The live formatter checks the proportion of tokens changed (§6).
+
+D-004: Use Beta distribution. Alternative: count number of positive 
+observations and apply a minimum threshold. Allows negative observations to be 
+treated arithmetically; allows decay of confidence with age; and allows
+calibration of returned confidence. Cost: 2 floats per term instead of 1
+integer.
+
+D-005: All interfaces to external systems to be via a Port, selected by
+configuration string. Protocols in ports/, one or more Adapters in adapters/.
+An ablation consists simply of a serialisable value to
+include in output. 
+
+D-006: Flag whether each fixture predates the engine. Check the proportion added later across
+combined application and learning files (§14.2). 
+
+D-007: Various areas not addressed: episodic and semantic memory; memory
+associated with locations; other users' memories; influencing the output of the
+ASR itself; expansion of macros triggered by key phrases. All seem inappropriate. 
+
+D-008: 3 levels of scope: global, application, persona. Alternative: 4th level 
+relating to location. No obvious additional class of error prevented by this.
+
+D-012: Single user only. No user_id field. All tables and API assume only 1 user
+and engine.
+
+### Finding and vetting candidates 
+
+D-015: Apply Romanisation folding prior to generating metaphones. Alternative: 
+rely solely on metaphone. The various equivalences sh~s, th~t, aa~a, v~w, and
+schwa at end of word, can all affect retrieval. In S6 the engine retrieved
+the right term in 89 of 94 cases and corrected 82 (87.2%).
+
+D-016: Automatically generate guards for common words, rather than
+specify for each term. A user cannot reasonably be expected to do this. In 
+addition, a common word must be an observed or declared form of the term
+before it can be corrected, whatever its context. With 367 terms in memory,
+the 4,000 prose sentences in S2 had no unwanted edits.
+
+D-009: Two recent post-edits normally suffice to activate a new term.
+A declaration or instruction can activate it in one observation (§12).
+
+D-011: Action if decision is PROPOSE. No change made to input, but recorded 
+separately with appropriate reason codes. A number of tests specifically expect 
+PROPOSE, so would fail if collapsed into ABSTAIN. The demo lets the user
+accept the suggested change.
+
+D-025: If no action taken, return as reason code the most significant factor
+preventing action. It may be undesirable to return merely that a single
+observation prevented action, if, for example, script_fit also applied. A veto 
+is a positive decision. 
+
+### Testing 
+
+D-022: Have 2 sets of application tests, of widely differing size. 69 hand-crafted and
+1842 auto-generated. The former represent individual considered opinions as to
+correct behaviour in each situation. Extending this set to, say, 3000 would be
+pointless, as most would duplicate one of perhaps 12 opinions. The latter set 
+are useful as a measure of performance, given known correct answers from the
+method of generation. Results for each set reported separately. 
+
+D-017: Provide 2 ablations of Phonetics. Simply omitting the scoring policy still
+allows retrieval (65/69); using null phonetic encoder disables phonetic retrieval (57/69).
+Initial version of results table quoted the former, incorrectly labelled. §18,
+bug 10. 
+
+D-014: No licence. All rights reserved, as stated in README.
+
+### As a result of investigation 
+
+D-010: Observations made in different scopes contributed independently towards
+activating a term. Now all contribute. There seemed little justification for 
+telling a user, for example, that they hadn't corrected a colleague's name twice,
+once in each of 2 applications. Amended relevant test L5-001. 
+
+D-018: Degree of confidence in a declared term should reflect prior knowledge.
+There was no provision to store this, so confirming such a term reduced the
+confidence! Store as Lexeme.prior; projection is now prior + log; add columns,
+migration 0002. §18, bug 11. 
+
+D-023: Apply Romanisation fold in reverse direction also. Discovered by 
+examining failures by individual rule generating the mishearing. This increased the %
+correct on the then-current derived tier to 99.5 (from 92.8), no additional false positives.
+§18, bug 13. Only adverse effect is that B7-002 now proposes Shreya instead of
+ignoring Shreyas. This is correct behaviour for this class of error.
+
+D-024: b and v may alternate in all scripts containing both, not Bengali only.
+§18, bug 14. Tamil excluded. 
+
+D-026: A binding should only prevent correction where the scope is intrinsic. For example,
+an out-of-scope binding prevented correction of a name with an exact recorded
+mishearing, because some other application window had focus. Now only prevents 
+where binding is intrinsic. Rationale and 3 relevant tests in §8.4. As this 
+affects 69 tests, amended generator rather than individual tests.
+
+### Unresolved 
+
+D-019: At what point, if any, would it be beneficial to invoke the model
+adjudicator? The relevant Port exists and the stub abstains; no calls made to
+model during normal evaluation. The one hand-written application failure, A8-002, suggests
+that it would be appropriate to call it when formatting, in accordance with a
+standing instruction, rather than when deciding between alternative
+candidates. Implementing this for this one test would distort all other results.
+
+D-020: Store alternative canonical forms for each script? Currently the
+engine vetoes a change between Devanagari and Latin scripts (B18).
+
+D-021: Obtain list of common words from a suitable source. Current list in 
+src/psm/data/common_words.txt is clearly only a stop-gap. Ideally obtain from 
+ASR's vocabulary and LM. 
+
+D-013: Mention that a dictation client was downloaded, unpacked and examined to determine
+various aspects of its behaviour. No accounts accessed or created, no calls made
+to any of its services, no alterations made or code copied. Relevant only to one 
+aspect of taxonomy, namely per-application scope. Seemed proper to disclose this, 
+and also state in README. 
+
+## 22. Obtaining the results 
+
+See [RUN.md](RUN.md). The following will re-create the various .json files of
+results. Timestamps and timings will vary. For the additional comparison
+with phonetic retrieval switched off, see §17.
+
+```bash 
+make install 
+make test 
+make eval 
+make eval-generated 
+make ablations 
+make stress 
+make explore 
 ```
-Specification tier      68 / 69     (99%)
-Derived tier         1,839 / 1,842  (99.8%)
-Learning tier           15 / 15
-False interventions      0 / 998 negative cases    (0.00%)
-Corruptions on 4,000 sentences of real prose   0    (0.00%)
-Unseen mishearings fixed automatically            87.2%
-Unseen mishearings not exactly canonical           2.1%
-Model calls in the entire evaluation                  0
-Median latency, derived tier                    0.67 ms
-Throughput, 367-term memory            ~2,300 sentences/sec
-Tests                                               160
-```
-
-The two timing figures are the only ones here that depend on the machine; every
-other number is exact and reproduces anywhere.
-
-**Which of these matter, and why:**
-
-**`0 / 998` is the headline.** Not the pass rate. A missed correction is an
-annoyance; a corrupted sentence is unshippable, and the two are not comparable,
-so they are counted separately everywhere.
-
-**`0 model calls`** means every number above is reproducible on any machine with
-no key and no network. It is also the cost story: the common case is free.
-
-**`87.2% of unseen mishearings`** is the generalisation number, and the one to be
-sceptical of - it is measured on rule-generated forms, not on real
-recogniser output, because no real corpus of this user's mishearings exists. The
-2.1% figure beside it counts every output that is not the exact canonical form,
-including a half-correction and a casing difference (§20), and is reported next
-to the success rate rather than filtered.
-
-**The ablations** are what turn these into evidence rather than assertions:
-
-```
-                              pass        useful  harmful   false intervention
-full stack               68/69  (99%)         36        1                 0.0%
-no cooccurrence          66/69  (96%)         34        2                 0.0%
-no conflict              66/69  (96%)         36        1                 0.0%
-no phonetic scoring      65/69  (94%)         35        1                 0.0%
-no phonetics at all      57/69  (83%)         35        1                 0.0%
-no guards                52/69  (75%)         28       11                21.9%
-exact match only         41/69  (59%)         25       10                18.8%
-```
-
-Read the last two rows first. Removing the guard stack turns one harmful
-intervention into eleven and takes false intervention from 0% to 21.9% - the
-guards are not a safety wrapper around the product, they are the product.
-Removing phonetics costs eleven *useful* corrections and no harmful ones, which
-is the expected shape: phonetics decides how much the system can help, guards
-decide how much it can hurt. Every row was produced by
-`python -m psm.cli eval --policies …` with no code edited.
-
----
-
-# Part VI - what went wrong
-
-## 18. Bugs found, and how each was found
-
-Twenty. The column that matters is the third one: almost none would have been
-found by reading the code, and each was found by a *different kind* of looking.
-
-| # | Bug | Found by | Symptom |
-|---|---|---|---|
-| 1 | Soundex in the blocking index | the specification suite | the cheap gate opened on *every* sentence |
-| 2 | Span dominance ranked by length, not confidence | the specification suite | exact matches discarded for longer fuzzy ones |
-| 3 | The learner compared whole strings | a unit test | "ship it on Tuesday" → "Thursday" learned as a spelling fix |
-| 4 | Disuse check nested inside the confidence branch | the specification suite | well-evidenced but stale memories never faded |
-| 5 | Persona dates loaded verbatim | writing this document | every term reported itself dormant on day one |
-| 6 | Unguarded acronyms and phrases | the stress suite | `were → WER` in 20 of 4,000 sentences |
-| 7 | Metaphone blind to romanisation variation | the stress suite | only 36% of unseen mishearings fixed |
-| 8 | `\w` does not match Devanagari combining marks | adding Indic support | "शर्मा" tokenised as two words; output had a dangling matra |
-| 9 | **Three configured components did not exist** | **auditing against the brief** | **every result file recorded an `index.sqlite_fts` that had never run** |
-| 10 | **The ablation named "no phonetics" removed almost nothing** | **auditing against the brief** | **a headline number understated by twelve cases** |
-| 11 | **Confirming a term made the system less confident of it** | **clicking a button in the demo** | **a supporting edit demoted a seeded term from active to proposed** |
-| 12 | **Fifteen learning fixtures had no runner at all** | **auditing against the brief** | **six specified behaviours were never implemented and nothing noticed** |
-| 13 | **The romanisation fold was one-directional** | **slicing the derived tier by confusion rule** | **`sh→s` passed 100%, `s→sh` passed 48%** |
-| 14 | **b/v modelled as a Bengali peculiarity** | **slicing the derived tier by script** | **eight of nine remaining Indic failures were one letter** |
-| 15 | **The generator was wrong before the engine was** | **running the derived tier the first time** | **eleven "harmful interventions" that were entirely the fixture's fault** |
-| 16 | **The demo did not create its own schema** | **a reviewer starting the server** | **the page rendered and every button on it returned a bare 500** |
-| 17 | **The teach panel reported all 24 terms as changed** | **clicking a button in the demo** | **"0.833 -> 0.833" for every term, burying the one that moved** |
-| 18 | **A binding was read as a licence** | **someone using the demo and saying "that is obviously wrong"** | **a name with an exact recorded mishearing left uncorrected because a different window was in focus** |
-| 19 | **The self-healing migration raced itself** | **a console error on a clean-start rehearsal** | **the page's first two calls both ran the migration; one returned 503 and the header read "memory unreadable"** |
-| 20 | **`make eval-live` never ran anything live** | **typing every documented command in order** | **`--live` was declared and never read, so the target ran the offline stub and wrote a result file labelled `live` reporting 0 model calls** |
-
-The first eight are ordinary engineering bugs found by ordinary means. The rest
-each name a *class* of failure that testing does not catch. Three of them - 9,
-10 and 20 - are the same class: configuration that claims something nothing
-checks.
-
-### 9 - a config field the engine ignores
-
-`Settings.index` said `index.sqlite_fts`. The module had never been written; the
-engine hardcoded the in-memory index and never read the field, so every ablation
-result recorded a component that did not run. Nothing failed, because nothing
-checked. Four tests now assert that every alias resolves *and* that a swap in
-`Settings` reaches the built object. A configuration field nothing verifies is
-worse than no field, because it makes a false claim in every artefact it appears
-in.
-
-### 10 - an ablation weaker than its name
-
-Removing the `phonetic` *policy* leaves phonetic *retrieval* running, so it
-measured almost nothing: 65/69. Replacing the encoder with a null one removes
-retrieval too: 57/69. The first was reported under the name "no phonetics",
-understating the rest of the stack by a factor of three. Both are now reported,
-under names that say which is which.
-
-### 11 - the demo found what 112 tests could not
-
-Confidence is derived by replaying the observation log. A lexeme arriving with
-evidence already attached - a seeded persona, an imported dictionary - had
-nowhere to put it, so the projection used the stored number *only while the log
-was empty*. The first correction of such a term replaced a history of four
-sightings with an arithmetic over one, and confidence went **down**. A
-supporting edit could demote a term from `active` to `proposed`.
-
-Every test and every evaluation case missed it, for a structural reason: each
-fixture pins its own memory state and then makes one decision. **None of them
-adds evidence to a seeded term and looks again.** Thirty seconds of clicking
-"Record evidence" in the demo surfaced it.
-
-The fix is `Lexeme.prior`: pre-log evidence held explicitly, the projection
-becoming `prior + log`, and Beta(1,1) for a term that really did start from
-nothing. Migration `0002` adds the columns. It also made a documented claim true
-for the first time - "decay makes an old memory uncertain rather than wrong" was
-false for any seeded term, whose evidence had no date to grow old from.
-
-### 12 - fixtures with no runner
-
-`tier_c_learning.jsonl` existed, was schema-checked, and was **never executed**.
-Writing `evals/learning.py` and running its fifteen assertions found six
-behaviours that had been specified from the beginning and never implemented:
-suppression on repeat reverts, instruction parsing, casing-only edits, renames,
-deletions and prior decay. All six are implemented now, and the learning tier
-runs inside `make eval` so it cannot silently detach again.
-
-### 13 - the fold was one-directional
-
-Slicing the derived tier by confusion rule showed `sh→s` passing 100% while
-`s→sh` passed 48%, and `dh→d` passing 100% while `d→dh` passed 59%. That
-asymmetry should have been impossible, since the fold is applied to both sides
-of every comparison, and chasing it found two real holes: nothing collapsed
-`p`/`ph`/`f`, so "Patil" and "Phatil" sat in different blocking buckets, and
-`y→i` fired only after a consonant, which is not where `y` sits in *Iyer* or
-*Yashodhara*.
-
-Fixing both moved the derived tier from 92.8% to 99.5%, with zero new false
-positives across 1,032 negative cases and 4,000 sentences of real prose. The
-gate in fact opened *less* often afterwards, 43.4% → 28.7%, because the wider
-fold changed which English words collide. A single pass rate would have shown
-none of this.
-
-### 14 - b/v is not a Bengali peculiarity
-
-Slicing by script showed every remaining Indic failure was one letter, failing
-identically in Devanagari, Telugu, Odia and Malayalam. The same finding exposed
-a second bug: alternate readings were all-or-nothing. वैष्णवी contains two `व`,
-so the alternative was "baishnabii" when the recogniser's actual error is
-"baishnavii" - one letter, not both - and the word could never match its own
-mishearing. Readings are now emitted per combination.
-
-### 15 - the generator was wrong before the engine was
-
-The first run of the derived tier reported **eleven harmful interventions** in
-its easiest family. All eleven were the generator's fault: it assigned target
-applications round-robin and demanded that an app-bound term be corrected inside
-a *different* app. The engine refused, correctly. Nine more "failures" were the
-`s→sh` rule firing on an already-aspirated `s` to produce "Deshhpande", a
-doubled h that appears in no romanisation of anything. A generated expectation
-is worth nothing unless the generator models the same rules the system does.
-
-### 16 - the worst possible failure mode for a demo
-
-`make serve` before `make seed` left an empty SQLite file. The page rendered
-perfectly; `/health`, `/memory` and `/dictate` all died on `no such table:
-lexeme`; and because Starlette answers an unhandled error with a plain-text
-body, the page's `response.json()` threw and it reported **"API unreachable"**
-and **"unreadable response"** about a server that was running, listening, and
-answering with a completely clear error.
-
-Two things were wrong and they compound. The application refused to fix a
-condition it could fix - the migration exists and running it is one subprocess -
-and the interface described its own confusion rather than the server's problem.
-
-`engine()` now runs the migration when the first query finds no schema and then
-seeds; an `Exception` handler returns `{"detail": "..."}` so the reason survives
-the trip; and the page shows that reason in a banner. The migration still owns
-the schema: the app runs it, it does not duplicate it.
-
-Found by starting the server on a machine that had never run `make seed`. Not by
-a test - every test built its engine over an already-migrated database or an
-in-memory store, so the one path a reviewer takes first was the one path nothing
-covered. There is a test for it now.
-
-### 17 - a report that named everything named nothing
-
-Recording one correction made the teach panel report **all 24 terms**, most of
-them as `confidence 0.833 -> 0.833`. The guard was `abs(before - after) > 1e-9`,
-which reads as generous and is useless here: every confidence is decayed against
-the clock, so the projections either side of an observation differ for *every*
-term somewhere around the twelfth decimal place. The comparison is now made at
-the precision actually displayed.
-
-### 18 - the fixture agreed with the bug
-
-Dictating *"ask shreyaaa menon to review the pull request"* in Slack produced no
-change at all, with two abstentions stacked on top of each other:
-
-```
-  ABSTAIN  'Shreyaaa Menon' -> unchanged     out_of_scope
-           matched Shreya Menon via observed_variant, retrieval 1.00
-           scope_fit  VETO  'Shreya Menon' applies only in com.microsoft.Outlook
-
-  ABSTAIN  'Shreyaaa' -> unchanged           ambiguous_conflict
-           matched Shreyaa Bhattacharya via phonetic, retrieval 0.95
-           conflict   VETO  could be 'Shreyaa Bhattacharya' or Shreya Menon;
-                            nothing here decides between them
-```
-
-Both lines are wrong, in different ways, and the second is the worse one. The
-engine had an exact recorded form for the mishearing and refused it on scope
-(§8.4). And the shorter span did not fail because nothing could tell the two
-names apart - it failed because the longer span had already won; the very next
-token, *Menon*, is what decides it. An explanation that says "nothing here
-decides between them" while the deciding evidence sits one token to the right is
-not a wording slip. This system's claim is that its reasons are the computation
-rather than a story told afterwards, and that reason was a story.
-
-The conflict policy now distinguishes the two cases and reports
-`superseded_by_longer_span` with the winning span named. The verdict is
-unchanged; only the truth of the sentence is.
-
-**Why nothing caught it.** The derived tier had 69 cases asserting the very
-behaviour that was wrong, because the generator was written from the same belief
-the engine held. Its construction-not-behaviour rule protects against the engine
-drifting away from the specification. It does not protect against the
-specification being wrong, and nothing automated does. Each of the four things
-that found a real bug here - the stress corpus, the slice-by-rule breakdown, the
-demo, and a person's judgement - is a different *kind* of looking.
-
-### 19 - a fix with a race in it
-
-Bug 16's fix has the application run its own migration when the first query
-finds no schema. FastAPI serves synchronous endpoints from a threadpool, and the
-demo page opens `/health` and `/memory` in the same tick, so on a fresh database
-both requests entered that path, both ran `alembic upgrade head`, and one of
-them lost: a 503 in the console and one line in the header reading *"memory
-unreadable"*, on exactly the run where the healing was supposed to matter.
-
-D-012 says this system has no concurrency story, and that is true of *memory*:
-one user, one process, no locking. Initialisation is a different claim. It is a
-`threading.Lock` now, with the double check inside it, and a test that fires four
-concurrent requests at a database with no schema and asserts four 200s. Found by
-reading the browser console during a clean-start rehearsal.
-
-### 20 - a flag that was declared and never read
-
-`make eval-live` ran the offline stub. `--live` was declared on both the CLI
-parser and the harness parser and neither one ever read it, so the harness built
-its `Settings` from the defaults and went on its way. The target completed
-happily, printed **0 model calls**, and wrote `evals/results/live/`. That is the
-same shape as bug 9 and worse in one respect: bug 9 made a result file record
-something untrue about itself, while this made a result file whose *name* was
-the untrue part, in the one direction that flatters the author.
-
-`--replay` had the same defect and an extra layer under it. Once the flag was
-wired up, replaying against an empty cassette directory still produced the
-offline numbers, because `LLMFormatter` catches every exception and degrades to
-the unconditioned text. That is correct in production - a formatting stage must
-not take dictation down with it - and ruinous in an evaluation, where a run that
-reached no model at all is indistinguishable from a healthy one.
-
-Three changes. The flags now select components (`llm.sarvam` + `formatter.llm`
-for live, `llm.cassette` + `formatter.llm` for replay). The formatter counts its
-failures and keeps the last error. And the harness makes one probe call before
-running anything, so a live or replay run that cannot reach its model fails with
-a sentence naming the reason and writes no file at all:
-
-```
-psm-eval: error: the formatter.llm formatter could not reach llm.cassette:
-CassetteMiss: no recording for this request (b20eeaec...). Nothing was written.
-Run `make eval` for the offline evaluation.
-```
-
-Found by working through `RUN.md` and typing every documented command, which is
-the one kind of looking this project had not done to itself. It also prompted
-`tests/test_live_path.py`, which drives the whole live chain against a stub
-endpoint on localhost and turns "lightly exercised" into five assertions.
-
-## 19. Changes made to test cases, and why
-
-The specification cases were written before the engine. When the two disagreed
-the case changed only when the case was wrong, and every change is logged here.
-**Only two expected verdicts ever changed**, and both are marked.
-
-| Case | Change | Why |
-|---|---|---|
-| A8-001, A8-003 | reason `standing_instruction` → `exact_observed_variant` | the replacement comes from the table of known forms; the instruction is *why the form is on file*, not what applied it |
-| B12-001 | reason → `below_threshold` | the gate opens, retrieval finds nothing worth acting on. Recorded as it behaves |
-| B14-001 | reason → `below_threshold` | same: we looked, and declined |
-| B14-002 | reason → `ambiguous_conflict` | two known Shreyas retrieve, neither is the person in the sentence, and the system abstains. Right outcome, more precise reason |
-| B6-001, B6-002, B13-001 | reason → `no_candidate` | the phonetic code differs, so the gate closes before the scorer. Better than expected: the rejection is free, not merely correct |
-| B10-001 | changed the test word | the original form was too distant to retrieve at all, so the case tested nothing. The new one retrieves and is then declined for dormancy - the behaviour the case exists to test |
-| **A12-002** | **`apply` → `abstain`** | the original asked the system to fix the *formatter's* output using recogniser text it had already discarded: a formatter bug dressed as a memory case. Rewritten as the other half - in email, the client's name is already right and must survive untouched |
-| **L5-001** | **`proposed` → `active`; class renamed `scope_specific_activation` → `cross_scope_activation`** | a product decision, not a bug fix (D-010). Someone who fixed a colleague's name once in Slack and once in Mail has fixed it twice. Evidence is now scope-agnostic for *believing* a term; scope still decides where a term *applies*, which B4-001 tests |
-| B15-001 | reason → `no_candidate` | when the fold was widened, this sentence's tokens stopped sharing a blocking key with anything, so the gate now closes before retrieval instead of opening and declining. Strictly better: the call is now free rather than merely correct |
-| B7-002 | reason → `single_observation` | also from the wider fold: "Shreyas" now shares a key with "Shreya" and is PROPOSED rather than ignored. The text is still unchanged, which is what the class requires. A real cost, recorded rather than tuned away: the fold bought +21 derived cases and cost this one suggestion |
-| seed: `Kivi` | veto words trimmed | listing *ate*, *eat*, *breakfast* is brittle. "A common word with no positive support is left alone" is the general rule, and the stronger claim |
-| seed: `Sarvam` | added `server` as a known form | a guard referenced a form that was not in the list - dead configuration |
-| seed: both Shreyas | added `shreya` as a guessed form | needed for both to retrieve on a bare first name and demonstrate the conflict |
-| **A15-001** | **new case, `authored_before_engine: false`** | the counterpart to B4-001 and the only new specification case. A person bound to Mail, dictated in Slack, whose mishearing is on file: the correction must still be made. Written after the engine gave the wrong answer, and flagged as such (§8.4, §18 bug 18) |
-| **derived `scope_mismatch`** | **69 cases → 3, plus 66 in a new `scope_carryover` family** | **the only generated expectations ever changed.** The family asserted that an app-bound term of *any* kind must stay quiet elsewhere: right for a channel handle, wrong for a person. The generator now decides the expectation from the term's kind |
-| seed: `Shreya Menon` | added `shreya menan` as an observed form | the seed had no app-bound person with a recorded mishearing, so A15-001 had nothing to be about. A gap in the persona, not a tuned expectation |
-| seed: `Mayura` | added a common-word guard | *"my aura"* **is** an ordinary English phrase and should have to earn its correction like *kiwi* does |
-
-## 20. What is not true yet
-
-**A binding is still a single flat fact.** §8.4 replaced a wrong rule with a
-better one, but the better one is a two-way classification - intrinsic or not -
-decided by the lexeme's `kind`. The real signal is richer: *how many* distinct
-applications a term has been corrected in, and whether the user ever said
-anything about where it belongs. A term corrected in four applications is global
-in all but name, and the system cannot notice that.
-
-**One specification case fails, on purpose.** A8-002 wants `ZDR` expanded to
-`Zero-data retention (ZDR)` in an email but abbreviated in chat. The output is
-not the canonical form and cannot be produced by substitution at all - it needs
-the formatting model to act on the instruction. Passing it would mean either
-hard-coding the case or turning on a model call the rest of the evaluation does
-not use. 68/69 with a documented limitation is worth more than a green suite
-hiding the gap.
-
-**Three derived cases fail, also on purpose.** All three are terms with a single
-weak observation being `PROPOSE`d rather than applied. That is the activation
-threshold doing what it is for.
-
-**Ten of ninety-four held-out mishearings are still missed, and two do not
-produce the canonical form.** The misses cluster on doubled aspirates and long
-vowels (`Rukmeeni`, `Dhroow`, `Aaditya Deshhpande`), forms the fold reaches but
-the comparator scores just beyond the retrieval cutoff. The other two are
-counted against the system rather than argued away: `Keerthhana Krishnamurthi`
-came out as `Keerthana Krishnamurthi`, the given name fixed and the surname
-left, which is a half-correction rather than a wrong name; and `vaaani-gateway`
-came out correct but sentence-initially capitalised, which the exact-match check
-does not accept. Both are scored as failures because S6 asks for the canonical
-form and nothing else. Widening the fold reduces the misses and increases the
-risk of real substitutions. That trade is not solved, only positioned.
-
-**No language model is used anywhere in the committed numbers.** The whole engine
-is arithmetic - zero cost, sub-millisecond. The Sarvam adapter, the cassette
-recorder and the memory-conditioned formatter all exist and are wired in behind
-ports, but every number in `evals/results/` was produced with no network access.
-That leaves one important question unanswered: *would a well-prompted language
-model with no memory system have done this anyway?* That baseline has not been
-run.
-
-**The live path has never met a real model.** `tests/test_live_path.py` stands
-up a stub OpenAI-compatible endpoint on localhost and drives the whole chain
-through it, but what that cannot test is whether a real model writes good prose
-or how often it overreaches, which are the two numbers that would matter in
-production. No cassettes are committed, because the committed evaluation makes
-zero model calls and so has nothing to replay.
-
-**One canonical form per term.** A user who writes a name in both Devanagari and
-Latin is served by the system declining to convert, rather than by it holding
-both spellings. That is a schema change, not an architecture one.
-
-**More than three ambiguous letters in one word.** Alternate readings are capped
-at three ambiguous positions (§9.4), so a word with four is reachable only by its
-first three.
-
-**The instruction parser is deliberately small.** It pulls a term out of a spoken
-rule using stated heuristics - a quoted run, else the longest non-instruction
-word - and returns nothing rather than guessing. A multi-word term yields its
-most distinctive token. It is a convenience, not a claim to understand
-instructions.
-
-**No real speech data.** The evaluation's mishearings are rule-generated from
-the confusion model in §9, not harvested from a recogniser. That model is built
-from published Indic ASR confusions and from the ISCII alignment of the scripts,
-but it is still a model, and a production recogniser's distribution would differ.
-The next step is to run Saaras over recordings of these sentences and rebuild the
-derived tier from what it returns: a data-collection task, not a design change,
-and the generator is already separated from the fixtures so only its input would
-move.
-
-**Single user, single process.** No `user_id` anywhere, and the API keeps one
-engine. Adequate for personal memory; not a concurrency story.
-
-## 21. Decision log
-
-Numbered and short, with the alternative that was rejected and the cost that was
-accepted. The interesting ones are near the bottom: five were changed by
-evidence rather than by argument, and the last, D-026, was changed by somebody
-using the product and saying it was wrong.
-
-### Foundations
-
-**D-001 - Evidence is an append-only log; memory is a projection over it.**
-*Alternative: mutate memory rows in place.* Mutation is simpler and loses four
-things the brief asks for by name: per-case memory state, decision provenance, a
-clean reset, and a reproducible evaluation. Cost: a rebuild step, and the
-discipline of never writing to a projection table outside the projector.
-
-**D-002 - A decision is a stack of independent policies.** *Alternative: one
-scoring function.* Each policy returns a bounded contribution plus a rationale
-plus a reason code. Three consequences a scoring function does not give:
-ablations become a config list, a guard can veto regardless of score, and the
-audit trail *is* the computation rather than a reconstruction of it.
-
-**D-003 - Memory conditions the formatting prompt; substitution is the
-fallback.** *Alternative: post-hoc find-and-replace.* Forced by the
-`standing_instruction` class (A8): "always lowercase, even sentence-initial" and
-"keep romanised, never translate" cannot be executed by any replace table.
-Substitution remains as a deterministic fast path for exact observed variants,
-and a verifier diffs the model's output to catch unauthorised edits.
-
-**D-004 - Confidence is a Beta posterior, not a count.** *Alternative: an
-integer evidence count with a threshold.* Negative evidence lives in the same
-arithmetic instead of being a special case; decay makes an old memory
-*uncertain* rather than *wrong*; and the number is calibratable. Cost: two
-floats instead of one integer, and the obligation to publish the calibration.
-
-**D-005 - Everything crossing a boundary is a Port, selected by config
-string.** `ports/` holds Protocols; `adapters/` holds implementations; `engine/`
-imports neither. The eval harness constructs an engine from a `Settings` object,
-so an ablation is a serialisable value that gets embedded in the result file.
-
-**D-006 - Cases before engine.** The Tier C fixtures and their integrity tests
-were written before any engine code. `authored_before_engine` is a field on every
-case and a test caps post-hoc additions at 20% (currently 11 of 84), which makes
-"these were not chosen after the fact" checkable rather than asserted.
-
-**D-007 - Deliberate non-goals.** Out of scope on purpose: episodic and semantic
-memory; location-scoped memory; cross-user or team memory; ASR-side biasing
-(this system stays strictly downstream of the recogniser so it can be evaluated
-against any ASR); and trigger-phrase macro expansion, which is a different
-feature with a different failure mode.
-
-**D-008 - Scope dimensions are `global`, `app`, `persona`.** *Alternative: add
-location.* Three dimensions produce every negative case in the taxonomy that
-scope is responsible for. A fourth adds surface area without adding a failure
-mode that could be demonstrated.
-
-**D-012 - Single user.** No `user_id`. The schema has no tenancy column and the
-API keeps one process-wide engine, which is what a single-user personal memory
-needs. The projection design makes the migration mechanical if it is ever
-needed: memory is derived from a log, so partitioning the log partitions
-everything else.
-
-### Retrieval and guards
-
-**D-015 - Romanisation folding before phonetic keying.** *Alternative: rely on
-metaphone alone.* Metaphone was designed for English and does not know that
-`sh~s`, `th~t`, `aa~a`, `v~w` and word-final schwa are free variation in
-romanised Indic names. Measured on 94 held-out mishearings: blocking recall
-86.2% → 98.9%, end-to-end fix rate 36.2% → 72.3% (87.2% after D-023). Cost:
-collisions against ordinary English words rose from 5 to 24 per 3,000 words,
-which D-016 absorbs.
-
-**D-016 - Common-word guards are synthesised, not written.** *Alternative:
-hand-written guards per term.* A user does not curate guard lists. Guards are
-derived from the memory itself, plus one decisive rule: **an ordinary English
-word that the recogniser has never actually produced for a term is never
-corrected**, whatever the context looks like. Measured on 4,000 sentences of
-real English prose against a 367-term memory: 20 corruptions → 0.
-
-**D-009 - Activation threshold: two observations.** `n = 2` within a single
-scope; `declared` and `instruction` sources act at `n = 1`. The threshold sweep
-(S3, §12) shows a plateau rather than a knife-edge.
-
-**D-011 - What PROPOSE does.** A proposal changes no text and is surfaced as a
-distinct verdict in the trace, the demo and the explorer, with its own reason
-codes. The evaluation asserts `PROPOSE` on its own cases, so a system that
-quietly collapsed propose into abstain would fail them. A user-facing review
-queue is the obvious next surface and is not built.
-
-**D-025 - A veto outranks a proposal in the reported reason.** When nothing is
-applied, the headline reason should say what *stopped* it. Reporting the weakest
-one hid a correctly-working `script_fit` veto behind an unrelated
-single-observation proposal on a shorter span. A veto is a decision; "we have
-only seen this once" is the absence of one.
-
-### Evaluation
-
-**D-022 - Two evaluation tiers, sized differently on purpose.** 69 hand-written
-cases and 1,842 derived ones, in separate files with separate runners. The
-hand-written tier is a specification - each case a judgement worth arguing about
-singly - and writing three thousand of those would produce three thousand copies
-of a dozen judgements. The derived tier is a measurement, and its expected
-outcomes come from the construction rather than from engine behaviour, which is
-the only thing that stops a large generated benchmark from being a suite that
-cannot fail. Reported separately, always.
-
-**D-017 - Ablate phonetics twice, because "no phonetics" is ambiguous.**
-*This one changed a headline number.* Removing the policy leaves retrieval
-running (65/69); swapping the encoder for `phonetics.null` removes retrieval too
-(57/69). The first version of the table reported the weaker ablation under the
-stronger name. §18, bug 10.
-
-**D-014 - Licence: none.** No `LICENSE` file. This is a competition submission
-provided for evaluation by the recipient; all rights are reserved and the README
-says so. An open licence would invite reuse that is not intended here.
-
-### Reversed by evidence
-
-**D-010 - Scope-split evidence: made scope-agnostic.** Two corrections in two
-applications now count toward the same activation rather than accruing
-separately per scope. The conservative version was defensible in principle and
-wrong in practice: a person who corrects a colleague's name once in Slack and
-once in Mail has corrected it twice, and telling them otherwise is an
-implementation detail leaking into the product. The L5-001 learning fixture was
-updated to assert the new behaviour.
-
-**D-018 - A seeded lexeme's confidence is a prior, not a value.** *This was a
-bug, found by using the demo.* Pre-log evidence had nowhere to live, so
-confirming a seeded term made the system **less** confident of it.
-`Lexeme.prior` now holds it explicitly and the projection is `prior + log`;
-migration `0002` adds the columns. §18, bug 11.
-
-**D-023 - The romanisation fold is bidirectional.** *Found by slicing the derived
-tier by confusion rule.* Derived tier 92.8% → 99.5% with zero new false
-positives (§18, bug 13). Cost, stated rather than hidden: B7-002 changed from
-silently ignoring the unknown name "Shreyas" to *proposing* "Shreya". The text is
-still unchanged, which is what that class requires.
-
-**D-024 - b/v is not a Bengali peculiarity.** Alternation applies in every script
-that has both letters, not only the one that merged them (§18, bug 14). Tamil is
-excluded, having only one labial approximant to confuse.
-
-**D-026 - A binding records where evidence arrived, not where a name is
-valid.** *Reversed by somebody using the demo.* An out-of-scope binding was an
-absolute veto, so a name with an exact recorded mishearing went uncorrected
-because a different window was in focus. The veto now applies only where the
-binding is intrinsic - a channel handle, a service identifier. The argument and
-the three cases that pin it are in §8.4. This is the only decision here that
-required changing generated expectations: 69 derived cases asserted the old rule,
-and the generator was rewritten rather than the cases edited.
-
-### Open - deliberately not decided
-
-**D-019 - Where the LLM adjudicator belongs.** The port exists, the stub
-abstains, and the committed evaluation runs with zero model calls. The one
-failing specification case (A8-002) shows where a model would earn its place: at
-the *formatting* stage, acting on an instruction, not at the decision stage
-choosing between candidates. Turning it on for that case alone would improve one
-number and make every other number non-reproducible.
-
-**D-020 - Per-script canonical forms.** A lexeme has one canonical spelling. A
-user who writes a name in both Devanagari and Latin is currently served by
-declining to convert (B18) rather than by holding both. A schema change, not an
-architecture one, and the obvious next thing to build.
-
-**D-021 - Where the common-word list should come from.**
-`src/psm/data/common_words.txt` is a data file precisely so it can be replaced by
-a proper frequency list, or better, by the recogniser's own vocabulary and
-language-model priors. The guard mechanism does not care which; only the list's
-coverage changes.
-
-**D-013 - Disclosing the client teardown.** The publicly downloadable Kivi
-installer was unpacked and its bundled application resources read, before
-designing, to see what the shipping product's correction behaviour looks like.
-No account was used, no service called, nothing modified or redistributed, and no
-code from it appears here. It informed one thing in the taxonomy - that scope
-binding is per-application - and is disclosed here and in the README rather than
-left unsaid.
-
-## 22. Reproducing the numbers
-
-Every claim in this document is reproducible with one command, and `RUN.md` has
-the full procedure with expected output. In short:
-
-```bash
-make install && make seed     # virtualenv, migrations, the 24-term persona
-make serve                    # the demonstration page on :8000 (PORT overrides)
-make eval                     # 69 specification + 15 learning cases
-make eval-generated           # 1,842 derived cases, with the breakdown
-make ablations                # all six ablations, exactly as committed
-make stress                   # the six stress experiments
-make explore                  # one browsable page covering both tiers
-make test                     # 160 tests
-```
-
-Measuring one component's worth is a config change, not a code change:
-
-```bash
-python -m psm.cli eval --policies suppression,exact_variant --label my-ablation
-python -m psm.cli eval --phonetics phonetics.null --label no-phonetics
-```
-
-If a number here disagrees with what those commands give you, the number here is
-wrong.

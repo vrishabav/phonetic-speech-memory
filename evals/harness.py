@@ -1,25 +1,7 @@
-"""The evaluation harness.
+"""Evaluate application and learning fixtures against isolated in-memory stores.
 
-Runs the committed fixtures against a configured Engine and writes a result
-directory that someone else can audit without running anything:
-
-    evals/results/<timestamp>/
-      summary.json   aggregate + per-tier + per-class + per-reason-code
-      cases.jsonl    one row per case: inputs, expected, actual, memory state,
-                     decision trace - the five things the brief asks for
-      report.html    self-contained, opens in a browser
-
-Two properties it is built around.
-
-**A case can fail for the right reason.** Every case asserts a reason code as
-well as an output. A case that produces the right text via the wrong policy is
-recorded as `reason_mismatch`, not as a pass. That is the usual way a green
-suite hides a broken system.
-
-**Intervention quality is reported, not accuracy.** A single accuracy number
-averages together two failures with opposite costs: not correcting something
-(mildly annoying) and corrupting something that was already right (unshippable).
-They are counted separately, always.
+Application cases check output, reason codes, required proposals and model-call
+budgets. Learning cases check the resulting memory state.
 """
 
 from __future__ import annotations
@@ -384,15 +366,7 @@ generated {summary['generated_at']}</p>
 
 
 def _preflight(settings: Settings, parser) -> None:
-    """Prove the configured formatter can reach its model before writing a
-    result file with that model's name on it.
-
-    The formatter degrades to the unconditioned text when the model is
-    unreachable, which is correct for dictation and ruinous for an evaluation:
-    a replay run against an empty cassette directory produced exactly the
-    offline numbers, under the label `replay`. One probe call up front turns
-    that into an error the reviewer can act on.
-    """
+    """Probe the formatter once. Scored cases always use fixture text."""
     try:
         engine = Engine.build(settings)
     except Exception as exc:  # missing credentials, unknown alias, bad URL
@@ -421,12 +395,12 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--live",
         action="store_true",
-        help="run the memory-conditioned formatter against a real model endpoint",
+        help="probe the live formatter before scoring fixed inputs",
     )
     parser.add_argument(
         "--replay",
         action="store_true",
-        help="same path as --live, answered from recorded cassettes",
+        help="probe the cassette formatter before scoring fixed inputs",
     )
     parser.add_argument("--policies", help="comma-separated ablation")
     parser.add_argument("--phonetics", help="e.g. phonetics.null")
@@ -442,11 +416,6 @@ def main(argv=None) -> int:
     if args.phonetics:
         settings = settings.with_(phonetics=args.phonetics)
 
-    # These two flags used to be declared and then ignored, which is the worst
-    # possible bug in an evaluation harness: `make eval-live` ran the offline
-    # stub, reported "0 model calls", and wrote a result file labelled `live`.
-    # A number that names a component which never ran is a false claim in every
-    # artefact it appears in, so the switch is now real and it fails loudly.
     if args.live and args.replay:
         parser.error("--live and --replay are alternatives; pass one or neither")
     if args.live:
@@ -461,10 +430,6 @@ def main(argv=None) -> int:
     results = run_application_cases(cases, settings)
     summary = summarise(results, settings)
 
-    # The learning tier runs in the same command as the application tier, on
-    # purpose. It lived in its own file with no runner for a while and fifteen
-    # assertions about learning quietly asserted nothing; wiring it into the
-    # default path is what stops that recurring.
     sys.path.insert(0, str(ROOT))
     from evals.learning import run_learning_cases
     from evals.learning import summarise as summarise_learning

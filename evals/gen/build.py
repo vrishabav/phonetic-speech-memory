@@ -1,37 +1,7 @@
-"""Build the generated evaluation tier.
+"""Build the generated evaluation fixtures with `make generate`.
 
-The hand-written tier (`tier_c_application.jsonl`, 68 cases) is a
-*specification*: each case encodes a judgement about what the product should do,
-was written before the engine, and is worth arguing about one at a time. That is
-why it is small. Writing three thousand of those by hand would not make them
-three thousand judgements; it would make them three thousand copies of a
-handful of judgements, and the number would mean nothing.
-
-This tier is a *measurement*. Every case is derived mechanically from committed
-inputs, and - the property that makes it worth anything - **its expected
-outcome comes from the construction, never from what the engine did**. A case
-that says "we took the canonical form `Vaishnavi Kulkarni`, applied the
-documented `v→w` confusion to produce `waishnavi Kulkarni`, and put it in a
-carrier sentence in Slack" already knows the right answer before the engine is
-built. Generating inputs and recording the engine's replies as the expectation
-would produce a suite that can never fail, which is the standard way a large
-benchmark ends up meaning nothing.
-
-Two consequences worth stating plainly:
-
-**Some of these cases are supposed to be hard, and some will fail.** The
-`unseen_mishearing` family in particular asks the system to fix forms that are
-in no variant table anywhere. A 100% score there would mean the generator was
-too easy, not that the system was perfect. The point of the tier is the
-breakdown - per family, per script, per confusion rule - because that is what
-says *where* it fails rather than *whether*.
-
-**The personas are not the tuned one.** These cases run against the three
-stress personas (24, 104 and 367 terms), two of which have no hand-written
-guards at all, plus an Indic persona built from `indic_names.py`. Thresholds
-were never tuned on any of them.
-
-    python -m evals.gen.build      # writes evals/data/tier_d_generated.jsonl
+Construct expected text from each persona's canonical spellings and the
+transformation applied to the input. The engine never supplies the labels.
 """
 
 from __future__ import annotations
